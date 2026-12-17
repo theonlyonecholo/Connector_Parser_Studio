@@ -14,7 +14,7 @@ The original WinForms application remains available for Windows, with the same t
 font choice, Find/Replace, editor zoom and shared recent files.
 The publication package contains only the C# solution and its supporting files.
 See [release notes](CHANGELOG.md) and the [cross-platform guide](docs/CROSS_PLATFORM.md).
-Ready-to-run Windows and Linux packages are on the [Releases page](https://github.com/theonlyonecholo/Connector_Parser_Studio/releases).
+Ready-to-run 2.8.9 packages for Windows and Linux are in [files/](files/), with `SHA256SUMS-2.8.9.txt` to check them; older versions are on the [Releases page](https://github.com/theonlyonecholo/Connector_Parser_Studio/releases).
 
 ## Features
 
