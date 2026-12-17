@@ -309,7 +309,7 @@ Cross-platform workbench
 Pattern properties
 Application limits: 1,000 submessages (indices 0–999), 1,000 patterns per submessage and 5,000 patterns total. These are local application limits.
 - regex: decoded pattern for the entire submessage body.
-- fields: comma-separated target event fields in capturing group order.
+- fields: comma-separated target event fields in capturing group order. Every pattern needs this key, even when the regex captures nothing: the connector stops loading the parser with "Fields for pattern [n] are not defined". Save writes an empty fields= line for such a pattern.
 - types: explicit types in the same order; otherwise the connector may infer types from target fields.
 - formats: formats in the same order; null marks an item without a format.
 - mappings: expressions for individual fields, e.g. __getProtocolName($1)|$2. The default separator is | because operations may contain commas.

@@ -132,6 +132,19 @@ public static partial class CoreSuite
             });
             Check(model.DuplicatePatternDiagnostics().Single().Contains("submessage[0]: pattern[0], pattern[2]"));
         });
+        Test("Submessage save writes fields for capture-less patterns; check reports a missing fields key", () =>
+        {
+            const string source = "regex=(.*)\ntoken.count=1\ntoken[0].name=Body\ntoken[0].type=String\nsubmessage.token=Body\nsubmessage.count=1\n" +
+                "submessage[0].pattern.count=1\nsubmessage[0].pattern[0].regex=sec key is null here\n" +
+                "submessage[0].pattern[0].extramappings=event.name=__stringConstant(\"Key: null\")\n";
+            Check(ConfigurationDiagnostics.Check(source).Any(i => i.Contains("submessage[0].pattern[0] has no fields key")
+                && i.Contains("Fields for pattern [0] are not defined")));
+            string saved = SubmessageConfiguration.Load(source).Apply(source);
+            Check(saved.Contains("submessage[0].pattern[0].fields=\n"), "A capture-less pattern needs an empty fields line for the connector.");
+            Check(saved.Contains("submessage[0].pattern[0].regex=sec key is null here\n"), "Spaces inside a value need no escape.");
+            Check(saved.Contains("extramappings=event.name=__stringConstant(\"Key: null\")\n"), "= and : inside a value need no escape.");
+            Check(!ConfigurationDiagnostics.Check(saved).Any(i => i.Contains("has no fields key")));
+        });
         Test("Submessage limits: definition and per-definition pattern boundaries", () =>
         {
             Check(SubmessageConfiguration.Load("submessage.count=1000").Messages.Count == 1000);

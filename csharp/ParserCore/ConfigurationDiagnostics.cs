@@ -86,7 +86,9 @@ public static class ConfigurationDiagnostics
         if (document.Get("submessage.count").Length > 0)
             try
             {
-                issues.AddRange(SubmessageConfiguration.Load(source).DuplicatePatternDiagnostics());
+                var submessages = SubmessageConfiguration.Load(source);
+                issues.AddRange(submessages.MissingFieldsDiagnostics());
+                issues.AddRange(submessages.DuplicatePatternDiagnostics());
             }
             catch (FormatException) { /* The parser evaluator reports invalid counts. */ }
         return issues;

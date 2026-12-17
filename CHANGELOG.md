@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.8.9 — 2026-12-17
+
+- Fix submessage patterns that capture nothing: Save now writes an empty `fields=` line for them, as connector parsers do. Without the key the connector stopped loading the parser with "Fields for pattern [n] are not defined". Check configuration reports a pattern without a fields key, with the fix (SubmessageConfiguration.MissingFieldsDiagnostics).
+- Write property values without needless escapes: `=`, `:`, `#`, `!` and spaces inside a value are saved as typed, so `regex=sec key is null here` and `extramappings=event.name=__stringConstant("Key: null")` no longer become `sec\ key\ is…` or `event.name\=…`. Keys are still escaped fully, and a value's leading space, backslashes, control characters and non-ASCII characters still are (PropertiesDocument.Escape).
+
 ## 2.8.8 — 2026-12-11
 
 - Document in Help (Appearance) how to get more fonts on Linux: use the Windows fonts under WSL through fontconfig, or install font packages or font files. Every step is a command line to copy and paste: a one-line `echo` writes fonts.conf, so no indented XML has to be typed. Move Help (F1) into the header beside Fonts…. The Fonts dialog opens with Monospaced only off, so the Text editors list shows every font.
