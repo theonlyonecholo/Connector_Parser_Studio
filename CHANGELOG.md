@@ -1,6 +1,15 @@
 # Changelog
 
-## 2.8.9 — Unreleased
+## 2.8.10 — 2026-12-17
+
+This release brings the changes from 2.8.8 and 2.8.9 together for Windows and Linux.
+
+- Preview CEF events, SNMP traps, XQuery, additional JSON formats and database rows without explicit token declarations.
+- Inspect field history, select tokens directly in Message and adjust fonts, zoom and pane sizes.
+- Save submessage patterns without captures, preserve punctuation in property values and compare word boundaries with the installed Java runtime.
+- For shared includes and maps, select a common dependency root. The preview no longer searches parent folders automatically.
+
+## 2.8.9 — 2026-12-17
 
 - Save an explicit empty `fields=` entry for submessage patterns without captures and diagnose missing entries.
 - Preserve punctuation and embedded spaces in property values while escaping keys, leading spaces, backslashes and control characters.
