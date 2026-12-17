@@ -1,4 +1,4 @@
-# Connector Parser Studio 2.8.8 — native desktop application
+# Connector Parser Studio 2.8.9 — native desktop application
 
 Connector Parser Studio edits parser configurations, previews extracted fields,
 and tests parsers against sample files.
