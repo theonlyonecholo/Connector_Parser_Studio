@@ -1,0 +1,2 @@
+b32c011775a14868dade63dec90c01065a48d466d7bb00093e000483e37533e3  Connector-Parser-Studio-2.9.0-linux-x64.tar.gz
+eb2957017530d313f6634a23c8dd75ae141b17e3377c86c343826967c9c5b7b1  Connector-Parser-Studio-2.9.0-win-x64.zip
