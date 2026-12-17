@@ -25,6 +25,9 @@ public static class MapFileProcessor
                 {
                     // No filename: the Windows event source selects nt/nt_eventlog.<source>.sdkrfilereader.properties.
                     path = Path.Combine(Path.GetFullPath(root), "nt");
+                    if (!Directory.Exists(path) &&
+                        PropertiesIncludes.ResolveFromParserRoot(root, "nt/nt_eventlog.common.sdkrfilereader.properties") is string common)
+                        path = Path.GetDirectoryName(common)!;
                     if (!Directory.Exists(path))
                         status = "nt/ directory with nt_eventlog.*.sdkrfilereader.properties not found under the dependency root.";
                     file = "nt/nt_eventlog.<source>.sdkrfilereader.properties";
@@ -33,37 +36,23 @@ public static class MapFileProcessor
                     status = "Missing filename.";
                 else
                 {
-                    string fullRoot = Path.GetFullPath(root);
-                    string basePath = Path.EndsInDirectorySeparator(fullRoot) ? fullRoot : fullRoot + Path.DirectorySeparatorChar;
-                    string relative = file.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
-                    path = Path.GetFullPath(Path.Combine(basePath, relative));
-                    var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-                    if (!path.StartsWith(basePath, pathComparison))
+                    string relative = file.Replace('\\', '/');
+                    if (Path.IsPathRooted(relative) || relative.Contains(':') || relative.Split('/').Contains(".."))
                         status = "Reference is outside the selected dependency root.";
                     else
                     {
-                        if (!File.Exists(path))
+                        string[] suffixes = type switch
                         {
-                            string[] suffixes = type switch
-                            {
-                                "json" => [".jsonparser.properties", ".sdkjsonfilereader.properties", ".properties"],
-                                "regex" => [".sdkrfilereader.properties", ".subagent.sdkrfilereader.properties", ".properties"],
-                                "delimited" => [".sdkfilereader.properties", ".properties"],
-                                "keyvalue" or "standardkeyvalue" => [".sdkkeyvaluefilereader.properties", ".keyvalueparser.properties", ".properties"],
-                                "xml" => [".xmlparser.properties", ".sdkxmlfilereader.properties", ".properties"],
-                                _ => []
-                            };
-                            foreach (string suffix in suffixes)
-                            {
-                                string candidate = Path.GetFullPath(path + suffix);
-                                if (candidate.StartsWith(basePath, pathComparison) && File.Exists(candidate))
-                                {
-                                    path = candidate;
-                                    break;
-                                }
-                            }
-                        }
-                        if (!File.Exists(path))
+                            "json" => [".jsonparser.properties", ".sdkjsonfilereader.properties", ".properties"],
+                            "regex" => [".sdkrfilereader.properties", ".subagent.sdkrfilereader.properties", ".properties"],
+                            "delimited" => [".sdkfilereader.properties", ".properties"],
+                            "keyvalue" or "standardkeyvalue" => [".sdkkeyvaluefilereader.properties", ".keyvalueparser.properties", ".properties"],
+                            "xml" => [".xmlparser.properties", ".sdkxmlfilereader.properties", ".properties"],
+                            _ => []
+                        };
+                        string[] names = [file, .. suffixes.Select(s => file + s)];
+                        path = names.Select(n => PropertiesIncludes.ResolveFromParserRoot(root, n)).FirstOrDefault(p => p is not null);
+                        if (path is null)
                             status = "File not found.";
                         else if (new FileInfo(path).Length > 4 * 1024 * 1024)
                             status = "Map exceeds 4 MB.";

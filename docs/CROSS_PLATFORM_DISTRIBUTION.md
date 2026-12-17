@@ -1,4 +1,4 @@
-# Connector Parser Studio 2.8.7 — native desktop application
+# Connector Parser Studio 2.8.9 — native desktop application
 
 Connector Parser Studio edits parser configurations, previews extracted fields,
 and tests parsers against sample files.
@@ -47,6 +47,30 @@ undoes up to 100 text edits.
 The local preview uses .NET regex (not Java), evaluates a documented subset of
 connector operations and extra processors, and simulates database rows offline
 without JDBC. Validate saved parsers in the target connector before use.
+
+## Fonts, theme and other saved settings
+
+Choose the theme in the header and the interface and editor fonts and sizes with
+**Fonts…** (click **Save** to keep them; **Cancel** restores the previous fonts).
+These choices, the recent files list and the pane layout are saved for the current
+user on this computer and applied again at every start:
+
+| Platform | Folder |
+|---|---|
+| Windows | `%LOCALAPPDATA%\ConnectorParserStudio` |
+| Linux | `~/.local/share/ConnectorParserStudio` |
+
+| File | Contents |
+|---|---|
+| `appearance.properties` | Theme, interface font and size, editor font and size |
+| `recent-files.properties` | Recent parsers and message files |
+| `layout.properties` | Main-window pane proportions |
+
+The same folder holds the regex presets, event-field definitions, category
+dictionary and schema profiles. It lies outside the application folder, so a newer
+version unpacked elsewhere or over this one keeps the settings. Settings are not
+stored in parser `.properties` files. Delete `appearance.properties` to return to
+the default theme and fonts.
 
 `SHA256SUMS.txt` covers the distribution files. On Linux verify them with
 `sha256sum -c SHA256SUMS.txt`. `licenses/` contains dependency notices, including the SIL OFL 1.1 notices for the

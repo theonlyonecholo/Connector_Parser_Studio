@@ -1,0 +1,18 @@
+<scan xmlns="urn:example:scan" generated="2026-12-14T08:00:00Z">
+  <info><scanner>Acme Probe</scanner><version>4.2</version></info>
+  <hosts>
+    <host id="h1"><ip>192.0.2.10</ip><name>web-01</name>
+      <findings>
+        <finding severity="high" ref="F-100"><title>Weak TLS</title><port>443</port></finding>
+        <finding severity="info" ref="F-200"><title>Banner</title><port>22</port></finding>
+      </findings>
+      <services><service port="443" proto="tcp"/></services>
+    </host>
+    <host id="h2"><ip>198.51.100.7</ip><name>db-01</name>
+      <findings>
+        <finding severity="medium" ref="F-300"><title>Old SSH</title><port>22</port></finding>
+      </findings>
+    </host>
+  </hosts>
+  <catalog><entry ref="F-100" cve="CVE-0000-0001"/><entry ref="F-300" cve="CVE-0000-0003"/></catalog>
+</scan>

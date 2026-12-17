@@ -1,4 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework><UseWindowsForms>true</UseWindowsForms></PropertyGroup>
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework><UseWindowsForms>true</UseWindowsForms>
+    <!-- InternalsVisibleTo also exposes the app's generated ApplicationConfiguration; this project uses its own. -->
+    <NoWarn>$(NoWarn);CS0436</NoWarn></PropertyGroup>
   <ItemGroup><ProjectReference Include="../ParserDesigner/ParserDesigner.csproj" /></ItemGroup>
 </Project>

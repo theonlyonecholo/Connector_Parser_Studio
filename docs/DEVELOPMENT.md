@@ -2,10 +2,10 @@
 
 ## Prerequisites and configuration
 
-Use Windows and .NET 10 SDK with Windows Desktop reference packs. No external
-NuGet packages are required. The solution uses `.slnx`; use an SDK/IDE that supports
+Use the .NET 10 SDK. The Avalonia edition restores packages from NuGet.
+The WinForms edition requires Windows Desktop reference packs. The solution uses `.slnx`; use an SDK/IDE that supports
 this format. `csharp/Directory.Build.props` defines shared nullable, implicit-usings
-and warnings-as-errors settings. Individual UI projects enable WinForms and target
+and warnings-as-errors settings. The Windows Forms projects target
 `net10.0-windows`; the core targets `net10.0`.
 
 Run commands from the repository root. If a running executable locks build output,
@@ -92,6 +92,39 @@ claims. Merely displaying an expression is not executing it.
   controls after the theme/help installation. Tests currently assert the topic count.
 - New text field: use the undo-aware control when editable; reset history at document
   or tree-node boundaries, not after every user change.
+
+## Code knowledge graph (optional)
+
+The repository can carry a [graphify](https://github.com/safishamsi/graphify)
+knowledge graph of the code and documentation, for navigation and for AI coding
+assistants. It is optional: no build, test or package step reads it.
+
+- Keep generated graphs, reports and caches local. The whole `graphify-out/` folder is ignored.
+- `.graphifyignore` (gitignore syntax) leaves out NuGet `packages.lock.json` files,
+  third-party license and font notice texts, and `scripts/packaged-examples.txt`.
+  These add package-version and notice nodes that hide the project structure.
+- After changing code, `graphify update .` refreshes the code part of the graph
+  (no model cost). Rebuilding after documentation or screenshot changes re-extracts
+  those files with a model.
+- Documentation extraction writes C# references without the namespace segment
+  (`csharp_parsercore_tokenlengthlimit_tokenlengthlimit`), while the C# extractor
+  emits `csharp_parsercore_tokenlengthlimit_parsercore_tokenlengthlimit`. Unmatched
+  references silently drop documentation-to-code links, and a document that names a
+  class can add a duplicate node for it. After any rebuild that re-extracts
+  documentation, run
+  `"$(cat graphify-out/.graphify_python)" tools/graphify/remap_semantic_ids.py`
+  from the repository root, then rebuild with `--force` (served from cache). It
+  points references at the real code nodes, removes the duplicates, and reports
+  references it cannot match. A document node labelled exactly as a code type
+  (`PropertiesDocument`) is folded into that type when the name is multi-word
+  CamelCase and only one code node carries it. Add `--dry-run` to list the
+  mapping without changing the cache. Re-extracting a document can also rename its nodes
+  while other documents still cite the old names; add such renames to `MANUAL`
+  in the script. References into the excluded notice files are expected to stay
+  unmatched.
+- File names containing `token` followed by a separator are skipped as possible
+  secrets, so a screenshot named `token-snippets.png` is never extracted; give
+  such assets a suffix (`token-snippets-windows.png`).
 
 ## Release preparation
 

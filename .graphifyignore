@@ -1,0 +1,8 @@
+# Knowledge-graph exclusions (graphify). Gitignore syntax.
+# NuGet lock files: package-version noise, no project structure.
+**/packages.lock.json
+# Third-party license and font notice texts; REFERENCES.md already lists what ships.
+docs/licenses/
+csharp/ParserDesigner.CrossPlatform/Assets/Fonts/*.txt
+# Plain file list consumed by the packaging scripts.
+scripts/packaged-examples.txt

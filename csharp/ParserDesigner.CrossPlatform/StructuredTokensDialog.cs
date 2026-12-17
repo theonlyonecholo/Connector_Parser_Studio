@@ -5,7 +5,7 @@ using ParserCore;
 
 namespace ParserDesigner.CrossPlatform;
 
-/// <summary>Edits Delimited, Key-value, XML, and Database parser settings and tokens with live sample extraction.</summary>
+/// <summary>Edits Delimited, Key-value, XML, Database and SNMP trap parser settings and tokens with live sample extraction.</summary>
 internal sealed class StructuredTokensDialog : Window
 {
     private sealed record TokenRow(TextBox Name, TextBox Selector, ComboBox Type, TextBox Format, TextBlock Snippet, Control Container);
@@ -32,6 +32,7 @@ internal sealed class StructuredTokensDialog : Window
             "Key-value" => "Key-value tokens & keys",
             "XML" => "XML tokens & XPath locations",
             "Database" => "Database query & columns",
+            "SNMP" => "SNMP trap tokens & OIDs",
             _ => $"{family} tokens"
         };
         Ui.Setup(this, title, 1120, 720);
@@ -84,12 +85,24 @@ internal sealed class StructuredTokensDialog : Window
         else if (family == "XML")
         {
             string trigger = !string.IsNullOrWhiteSpace(workingPattern) ? workingPattern.Trim() : XmlParserEvaluator.ReadTrigger(doc);
-            primarySetting = Ui.Input(trigger, "Each event element: an XPath for trigger.node.location (/ or /Events/Event) or an dotted node path for unique.element.path (root.children(Event)).");
+            primarySetting = Ui.Input(trigger, "Each event element: an XPath for trigger.node.location (/ or /Events/Event), a dotted node path for unique.element.path (root.children(Event)), or an XQuery path for trigger.node.expression ($host/applications/application).");
             headerBar = Ui.Columns("Auto,*", Ui.Label("XML event location"), primarySetting);
             introText = "Configure the event location and token locations. XPath parsers use trigger.node.location with locations such as System/EventID or System/TimeCreated/@SystemTime; " +
-                "Connector parsers use unique.element.path with node paths such as child(System).child(EventID).text, parent.attribute(id) or child(Field){child(Name).text=\"Port\"}.child(Value).text.";
+                "Connector parsers use unique.element.path with node paths such as child(System).child(EventID).text, parent.attribute(id) or child(Field){child(Name).text=\"Port\"}.child(Value).text. " +
+                "XQuery parsers (*.xqueryparser.properties) use trigger.node.expression with token[n].expression paths relative to the trigger node, such as name or @id; token[n].node and hop nodes are kept as they are.";
             selectorHeading = "Location";
             selectorTooltip = "XPath (element text or @attribute) or dotted node path (child(x), children(x)[n], attribute(x), parent, text, cdata, element, {filters}).";
+        }
+        else if (family == "SNMP")
+        {
+            string types = workingPattern is not null ? workingPattern.Trim() : doc.Get(SnmpTrapParserEvaluator.TrapTypesKey);
+            primarySetting = Ui.Input(types, "trap.types: the trap types this parser receives, for example 0,1,6. Set it to match tokens by OID; leave it empty for varbind order.");
+            primarySetting.Width = 160;
+            headerBar = Ui.Bar(Ui.Label("Trap types"), primarySetting);
+            introText = "Tokens of a sdksnmp.N.sdksnmptrap parser are matched by OID (token[n].oid; a varbind OID with an instance suffix such as .0 also matches). " +
+                "Leave Trap types and every OID empty for a sdksnmp.N.snmptrap parser, which fills the tokens in varbind order. Sample values come from the first trap in Message.";
+            selectorHeading = "OID";
+            selectorTooltip = "Varbind OID, for example 1.3.6.1.4.1.32473.2.1.3. Empty: the token takes the varbind at its position.";
         }
         else
         {
@@ -150,6 +163,7 @@ internal sealed class StructuredTokensDialog : Window
         {
             string defaultSelector = family == "Delimited" ? rows.Count.ToString(CultureInfo.InvariantCulture)
                 : family == "XML" ? "/Field" + (rows.Count + 1)
+                : family == "SNMP" ? ""
                 : "field" + (rows.Count + 1);
             AddRow(new(rows.Count, "Field" + (rows.Count + 1), defaultSelector, "String", ""));
         }, "Add a new token row.");
@@ -207,12 +221,14 @@ internal sealed class StructuredTokensDialog : Window
             {
                 string prefix = $"token[{i}].";
                 string name = doc.Get(prefix + "name");
-                string selector = doc.Get(prefix + "location");
+                string selector = doc.Get(prefix + (family == "XML" && XmlParserEvaluator.IsXQuery(doc) ? "expression" : "location"));
                 if (selector.Length == 0 && family == "Key-value")
                     selector = doc.Get(prefix + "key");
                 if (selector.Length == 0 && family == "Database")
                     selector = doc.Get(prefix + "column");
-                if (selector.Length == 0)
+                if (family == "SNMP")
+                    selector = SnmpTrapParserEvaluator.NormalizeOid(doc.Get(prefix + "oid"));
+                else if (selector.Length == 0)
                     selector = family == "Delimited" ? i.ToString(CultureInfo.InvariantCulture) : name;
                 string type = doc.Get(prefix + "type");
                 string format = doc.Get(prefix + "format");
@@ -243,8 +259,10 @@ internal sealed class StructuredTokensDialog : Window
             {
                 "Delimited" => DelimitedParserEvaluator.InspectLeaves(sample, UnescapeDelimiter(primarySetting.Text ?? ","), ParseQuote(secondarySetting?.Text), trimSetting?.IsChecked == true),
                 "Key-value" => KeyValueParserEvaluator.InspectLeaves(sample, UnescapeDelimiter(primarySetting.Text ?? " "), string.IsNullOrEmpty(secondarySetting?.Text) ? "=" : secondarySetting.Text!),
+                "XML" when XmlParserEvaluator.IsXQuery(new PropertiesDocument(source)) => XQueryLeaves(),
                 "XML" => XmlParserEvaluator.InspectLeaves(sample, string.IsNullOrWhiteSpace(primarySetting.Text) ? "/" : primarySetting.Text!.Trim()),
                 "Database" => DatabaseParserEvaluator.InspectLeaves(sample, primarySetting.Text),
+                "SNMP" => SnmpTrapParserEvaluator.InspectLeaves(sample),
                 _ => []
             };
         }
@@ -254,11 +272,20 @@ internal sealed class StructuredTokensDialog : Window
         }
     }
 
+    /// <summary>XQuery parsers: leaves under the first event, read with the parser's hop nodes and the trigger being edited.</summary>
+    private IReadOnlyList<StructuredLeaf> XQueryLeaves()
+    {
+        var doc = new PropertiesDocument(source);
+        XmlParserEvaluator.WriteTrigger(doc, primarySetting.Text);
+        doc.Set("token.count", "0");
+        return new XmlParserEvaluator(doc.Source).InspectEventLeaves(sample);
+    }
+
     private StructuredTokenDefinition[] CollectDefinitions(bool strict) =>
         rows.Select((r, i) =>
         {
             string name = strict ? (r.Name.Text ?? "") : (string.IsNullOrWhiteSpace(r.Name.Text) ? "T" + i : r.Name.Text!.Trim());
-            string sel = strict ? (r.Selector.Text ?? "") : (string.IsNullOrWhiteSpace(r.Selector.Text) ? (family == "Delimited" ? i.ToString(CultureInfo.InvariantCulture) : name) : r.Selector.Text!.Trim());
+            string sel = strict || family == "SNMP" ? (r.Selector.Text ?? "").Trim() : (string.IsNullOrWhiteSpace(r.Selector.Text) ? (family == "Delimited" ? i.ToString(CultureInfo.InvariantCulture) : name) : r.Selector.Text!.Trim());
             return new StructuredTokenDefinition(i, name, sel, r.Type.SelectedItem?.ToString() ?? "String", r.Format.Text ?? "");
         }).ToArray();
 
@@ -283,6 +310,8 @@ internal sealed class StructuredTokensDialog : Window
         }
         if (family == "XML")
             return XmlParserEvaluator.Apply(baseSource, string.IsNullOrWhiteSpace(primarySetting.Text) ? "/" : primarySetting.Text!.Trim(), definitions);
+        if (family == "SNMP")
+            return SnmpTrapParserEvaluator.Apply(baseSource, primarySetting.Text ?? "", definitions);
         return DatabaseParserEvaluator.Apply(baseSource, primarySetting.Text ?? "", definitions);
     }
 
@@ -325,6 +354,7 @@ internal sealed class StructuredTokensDialog : Window
                 "Key-value" => new KeyValueParserEvaluator(draft).Evaluate(sample, cancellation.Token),
                 "XML" => new XmlParserEvaluator(draft).Evaluate(sample, cancellation.Token),
                 "Database" => new DatabaseParserEvaluator(draft).Evaluate(sample, cancellation.Token),
+                "SNMP" => new SnmpTrapParserEvaluator(draft).Evaluate(sample, cancellation.Token),
                 _ => new StructuredEvaluationResult(false, "Unsupported family.", [], "Unsupported family.")
             }, cancellation.Token);
             if (closed || cancellation.IsCancellationRequested)

@@ -197,10 +197,11 @@ public static partial class CoreSuite
             string? iso7 = EventExpressions.Convert("2026-12-06T05:03:13.3063057Z", "TimeStamp", "yyyy-MM-dd'T'HH:mm:ss.SSSXXX");
             Check(iso7 == new DateTimeOffset(2026, 12, 6, 5, 3, 13, 306, TimeSpan.Zero).ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture));
         });
-        Test("connector parser compatibility: XQuery separation, Java possessive quantifiers and top expressions/types", () =>
+        Test("connector parser compatibility: XQuery detection, Java possessive quantifiers and top expressions/types", () =>
         {
             var xq = ParserInspection.Inspect("token.count=1\ntoken[0].name=A", "bsm10.xqueryparser.properties");
-            Check(xq.Family == "XQuery" && !xq.Supported);
+            Check(xq is { Family: "XML", Supported: true } && xq.Diagnostics.Count == 0,
+                "XQuery parsers are previewed by the XML evaluator without inspection problems (those would mark every event incomplete)");
 
             // Java possessive quantifiers rewrite cleanly to atomic groups without changing group numbers or character classes.
             Check(JavaRegexCompat.RewritePossessiveQuantifiers(@"syslog:SOURCE\[([^\]]++)\]:(.*+)") == @"syslog:SOURCE\[((?>[^\]]+))\]:((?>.*))");

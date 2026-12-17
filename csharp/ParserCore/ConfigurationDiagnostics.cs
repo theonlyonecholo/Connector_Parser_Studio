@@ -15,6 +15,15 @@ public static class ConfigurationDiagnostics
         catch (FormatException ex) { return [ex.Message]; }
 
         var inspection = ParserInspection.Inspect(document, fileName);
+        // The evaluator reads the parser as the connector does, with its includes expanded: an include-only
+        // subparser takes its family declaration (the main regex, the query) from the included file.
+        string evaluatorSource = ParserInspection.WithIncludes(source, fileName);
+        if (!inspection.Supported && !ReferenceEquals(evaluatorSource, source))
+        {
+            var included = ParserInspection.Inspect(new PropertiesDocument(evaluatorSource), fileName, document);
+            if (included.Supported)
+                inspection = included;
+        }
         var issues = inspection.Diagnostics.ToList();
         if (!inspection.Supported)
         {
@@ -63,12 +72,13 @@ public static class ConfigurationDiagnostics
             {
                 _ = inspection.Family switch
                 {
-                    "Regex" => (object)new ParserEvaluator(source),
-                    "JSON" => new JsonParserEvaluator(source),
-                    "Delimited" => new DelimitedParserEvaluator(source),
-                    "Key-value" => new KeyValueParserEvaluator(source),
-                    "XML" => new XmlParserEvaluator(source),
-                    "Database" => new DatabaseParserEvaluator(source),
+                    "Regex" => (object)new ParserEvaluator(evaluatorSource),
+                    "JSON" => new JsonParserEvaluator(evaluatorSource),
+                    "Delimited" => new DelimitedParserEvaluator(evaluatorSource),
+                    "Key-value" => new KeyValueParserEvaluator(evaluatorSource),
+                    "XML" => new XmlParserEvaluator(evaluatorSource),
+                    "Database" => new DatabaseParserEvaluator(evaluatorSource),
+                    "SNMP" => new SnmpTrapParserEvaluator(evaluatorSource),
                     _ => throw new InvalidOperationException("Unsupported parser family.")
                 };
             }
@@ -76,7 +86,9 @@ public static class ConfigurationDiagnostics
         if (document.Get("submessage.count").Length > 0)
             try
             {
-                issues.AddRange(SubmessageConfiguration.Load(source).DuplicatePatternDiagnostics());
+                var submessages = SubmessageConfiguration.Load(source);
+                issues.AddRange(submessages.MissingFieldsDiagnostics());
+                issues.AddRange(submessages.DuplicatePatternDiagnostics());
             }
             catch (FormatException) { /* The parser evaluator reports invalid counts. */ }
         return issues;

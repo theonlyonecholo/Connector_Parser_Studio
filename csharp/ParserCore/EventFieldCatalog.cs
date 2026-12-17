@@ -148,6 +148,10 @@ public sealed class EventFieldCatalog(string path)
         Cef("deviceDirection", "0 .. 1 (0 = inbound, 1 = outbound).");
         foreach (string name in new[] { "deviceProcessId", "sourceProcessId", "destinationProcessId" })
             Cef(name, "0 .. 2147483647. Process ID.");
+        Cef("parserVersion", "Release date stamp of the parser file that processed the event. Connector parsers set it, usually with __stringConstant.");
+        Cef("parserIdentifier", "ID of the parser file that processed the event (a UUID). Connector parsers set it, usually with __stringConstant.");
+        Length("8", "parserVersion");
+        Length("36", "parserIdentifier");
         for (int i = 1; i <= 4; i++)
         {
             Cef("deviceCustomFloatingPoint" + i, "Floating-point number (Double). Describe it with the matching label field.");

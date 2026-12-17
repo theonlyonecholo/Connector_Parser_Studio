@@ -2,7 +2,9 @@
 param(
     [string]$Destination = '',
     [string[]]$Runtimes = @('linux-x64', 'win-x64'),
-    [string]$PackageCache = ''
+    [string]$PackageCache = '',
+    # Skip the zip/tar.gz archives and SHA256SUMS-<version>.txt next to the release folder.
+    [switch]$NoArchives
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'packaging-content.ps1')
@@ -116,5 +118,10 @@ THE SOFTWARE.
     $ignore = Join-Path $Destination '.gitignore'
     [IO.File]::WriteAllLines($ignore, @(Get-Content -LiteralPath $ignore | Where-Object { $_ -notin @('__history/', '__recovery/', 'Win32/', 'Win64/', '*.dproj.local', '*.identcache', '*.dcu') }))
     Write-Output "Created source and self-contained applications: $Destination"
+    if (!$NoArchives) {
+        # One archive per runtime (zip for Windows, tar.gz with Unix modes for Linux/macOS) plus SHA256SUMS-<version>.txt.
+        dotnet run --file (Join-Path $PSScriptRoot 'make-archives.cs') "-p:RestorePackagesPath=$cache" -- $Destination
+        if ($LASTEXITCODE -ne 0) { throw 'Creating the release archives failed; the release folder is complete.' }
+    }
 }
 finally { Pop-Location }

@@ -25,6 +25,40 @@ public sealed class DatabaseParserEvaluator
     public string Query => query;
     public IReadOnlyList<StructuredTokenDefinition> Tokens => tokens;
 
+    /// <summary>
+    /// True when the parser declares no tokens. In this case, event mappings
+    /// name the query's result columns directly, so the columns of the SELECT list (and of each sample row) act as tokens.
+    /// </summary>
+    public bool ImplicitColumns
+    {
+        get;
+    }
+
+    private static readonly Regex ConnectorVariable = new(@"\b_DB_[A-Z0-9_]+\b", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
+    /// <summary>
+    /// The names a token-less database parser can reference: the query's result columns, then the connector-supplied
+    /// _DB_* values (such as the database host) that its mappings use. At run time the connector fills the _DB_* values;
+    /// in a preview they come from the sample row when it has them.
+    /// </summary>
+    public static IReadOnlyList<string> ColumnNames(PropertiesDocument document)
+    {
+        var names = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string column in ExtractQueryColumns(document.Get("query")))
+            if (seen.Add(column))
+                names.Add(column);
+        foreach (var (key, value) in document.Values)
+        {
+            if (key is "query" or "version.query" || !value.Contains("_DB_", StringComparison.Ordinal))
+                continue;
+            foreach (Match match in ConnectorVariable.Matches(value))
+                if (seen.Add(match.Value))
+                    names.Add(match.Value);
+        }
+        return names;
+    }
+
     public DatabaseParserEvaluator(string source)
     {
         Source = source;
@@ -32,6 +66,14 @@ public sealed class DatabaseParserEvaluator
         query = document.Get("query");
         if (string.IsNullOrWhiteSpace(query))
             throw new FormatException("Database parser requires a 'query' property.");
+        ImplicitColumns = !document.Values.ContainsKey("token.count") &&
+            !document.Values.Keys.Any(k => k.StartsWith("token[", StringComparison.Ordinal));
+        if (ImplicitColumns)
+        {
+            tokens = ColumnNames(document).Select((name, i) => new StructuredTokenDefinition(i, name, name, "String", "")).ToArray();
+            additionalDataEnabled = document.Get("additionaldata.enabled").Equals("true", StringComparison.OrdinalIgnoreCase);
+            return;
+        }
         int count = EventPipeline.Count(document, "token.count", 5000);
         var list = new List<StructuredTokenDefinition>(count);
         for (int i = 0; i < count; i++)
@@ -87,6 +129,17 @@ public sealed class DatabaseParserEvaluator
                     extracted.Add(new(token.Index, token.Name, token.Selector, false, null, -1, 0));
                 }
             }
+            if (ImplicitColumns)
+            {
+                // SELECT * and computed columns: every sample-row column is a result column too.
+                foreach (var (col, cell) in row)
+                {
+                    if (mappedColumns.Contains(col) || tokens.Any(t => t.Name.Equals(col, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    mappedColumns.Add(col);
+                    extracted.Add(new(tokens.Length + extracted.Count, col, col, true, cell.Value, cell.Index, cell.Length));
+                }
+            }
             var additional = new Dictionary<string, string?>(StringComparer.Ordinal);
             if (additionalDataEnabled)
             {
@@ -119,15 +172,66 @@ public sealed class DatabaseParserEvaluator
         return ExtractQueryColumns(query ?? "").Select(c => new StructuredLeaf(c, "", "String", -1, 0)).ToArray();
     }
 
+    /// <summary>
+    /// Splits the select list that starts at <paramref name="start"/> into items: commas and the closing FROM count
+    /// only outside parentheses and quotes, so CAST(... AS ...), EXTRACT(YEAR FROM ...) and subqueries stay whole.
+    /// </summary>
+    private static List<string> SelectItems(string sql, int start)
+    {
+        var items = new List<string>();
+        int depth = 0, itemStart = start;
+        char quote = '\0';
+        for (int i = start; i < sql.Length; i++)
+        {
+            char c = sql[i];
+            if (quote != '\0')
+            {
+                if (c == quote)
+                    quote = '\0';
+                continue;
+            }
+            switch (c)
+            {
+                case '\'' or '"' or '`':
+                    quote = c;
+                    break;
+                case '[':
+                    quote = ']';
+                    break;
+                case '(':
+                    depth++;
+                    break;
+                case ')':
+                    depth = Math.Max(0, depth - 1);
+                    break;
+                case ',' when depth == 0:
+                    items.Add(sql[itemStart..i]);
+                    itemStart = i + 1;
+                    break;
+                default:
+                    if (depth == 0 && (c is 'F' or 'f') && i > start && !IsWordChar(sql[i - 1]) && i + 4 <= sql.Length &&
+                        sql.AsSpan(i, 4).Equals("FROM", StringComparison.OrdinalIgnoreCase) && (i + 4 == sql.Length || !IsWordChar(sql[i + 4])))
+                    {
+                        items.Add(sql[itemStart..i]);
+                        return items;
+                    }
+                    break;
+            }
+        }
+        items.Add(sql[itemStart..]);
+        return items;
+
+        static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c is '_' or '$' or '#' or '.';
+    }
+
     public static IReadOnlyList<string> ExtractQueryColumns(string sql)
     {
-        var match = Regex.Match(sql, @"\bSELECT\s+(?:DISTINCT\s+)?(.+?)\s+FROM\b",
-            RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        var match = Regex.Match(sql, @"\bSELECT\s+(?:DISTINCT\s+|TOP\s+\d+\s+)?",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
         if (!match.Success)
             return [];
-        string selectList = match.Groups[1].Value;
         var columns = new List<string>();
-        foreach (string item in EventExpressions.Split(selectList, ','))
+        foreach (string item in SelectItems(sql, match.Index + match.Length))
         {
             string trimmed = item.Trim();
             if (trimmed.Length == 0 || trimmed == "*" || trimmed.EndsWith(".*", StringComparison.Ordinal))

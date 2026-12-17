@@ -8,12 +8,13 @@ the tests intentionally inspect selected controls through reflection.
 
 | File | Ownership |
 | --- | --- |
-| `Program.cs` | STA entry point, WinForms initialization and the main message loop. |
+| `Program.cs` | STA entry point, WinForms initialization, loading the saved theme and fonts (`Theme.Initialize`) and the main message loop. |
 | `MainForm.cs` | Shared fields, initial sample, layout, control wiring and shutdown. |
-| `MainForm.Toolbar.cs` | `CreateToolbar`: grouped File/Parser/Testing commands and frequent actions. |
-| `MainForm.Configuration.cs` | Open/save, dirty state, regex synchronization, dialog integration and guarded UI actions. |
+| `MainForm.Toolbar.cs` | `CreateToolbar`: grouped File/Parser/Testing/View commands and frequent actions; `FillRecent` builds File → Recent files from the shared `ParserCore.RecentFiles` list. |
+| `MainForm.Configuration.cs` | Open/save (`OpenParserFile`, `LoadMessageFile` also serve Recent files and record each file), dirty state, regex synchronization, dialog integration and guarded UI actions. |
 | `MainForm.Analysis.cs` | Debounce, cancellation, revision checks, worker serialization, debug rows and reports. |
 | `MainForm.Highlighting.cs` | Capture navigation, source-group selection, colors and native caret/scroll preservation. |
+| `MainForm.Family.cs` | The configuration's parser family (`RefreshFamily`, captions and regex-only options), the message file name, `(edited)` and Reload message. |
 
 These files form **one partial class**, not separate services. This preserves control
 and lifecycle ownership while making responsibilities navigable. Shared state is
@@ -65,9 +66,54 @@ Its async group preview uses a version and semaphore to reject stale results.
 
 ### Theme.cs
 
-Applies common colors, fonts, button and grid styling recursively. At the form
-boundary it installs contextual help once. Applying the theme to a help window
-must not install another help footer recursively.
+Applies the light or dark palette, fonts, button, menu and grid styling recursively.
+At the form boundary it installs contextual help once (before styling the children,
+so the footer is themed too) and asks Windows for a matching title bar. Applying the
+theme to a help window must not install another help footer recursively.
+
+Fonts are properties rebuilt from the saved `AppearanceSettings`: `UiFont`, the
+editor fonts `MonoFont` and `MonoLargeFont` (Message, one point larger), and heading
+fonts scaled with the interface size. A control that sets one of these fonts gets a
+role on its first `Apply`, so `Preview`/`Change` can restyle every open form when the
+settings change; controls that inherit their parent's font get no role. Fonts are
+only assigned when they differ, because a RichTextBox re-formats all text on every
+assignment. `Restyling` is true while forms are restyled: recoloring a RichTextBox
+raises `TextChanged`, which the main form ignores then. `Changed` lets forms repaint
+capture highlights afterwards; highlighted text uses `HighlightInk` in both themes.
+`ZoomEditors` changes and saves the editor size in one-point steps.
+
+### Appearance.cs and AppearanceDialog.cs
+
+`AppearanceSettings` (theme, interface and editor font name, size in points and
+bold/italic style) is stored in `appearance-windows.properties` in the per-user
+folder (`ParserCore.UserData`). Invalid or out-of-range values fall back one by one.
+`AppearanceDialog` (View → Fonts and theme…) previews every change, saves on Save
+and restores the previous look on Cancel or close. Fonts are chosen with the
+Windows `FontDialog`; *Monospaced fonts only* sets `FixedPitchOnly` for the editor.
+
+### EditorTools.cs
+
+`EditorTools.Attach` (called by `Theme.Apply` for every multi-line editor) adds
+Ctrl+F, Ctrl+H, F3/Shift+F3 and zoom (Ctrl+wheel, Ctrl+plus/minus, Ctrl+0) and keeps
+the selection visible. `FindReplaceForm` is a single modeless window that follows
+the editor that opened it: case-insensitive by default, searches wrap around,
+Replace all assigns the text once so it is one undo step, and read-only editors get
+Find only.
+
+### LineNumberGutter.cs, PaneLayout.cs and ListCopy.cs
+
+`LineNumberGutter` paints line numbers beside Configuration .properties, redrawn on
+`UndoTextBox.ViewChanged` (scrolling, keys, mouse selection); its `CaretText` gives
+the logical `Ln, Col` shown at the right of the status line. `PaneLayout` stores the
+three splitter positions (Message, Regex, debug table) as shares in
+`layout-windows.properties`; `MainForm.ApplyPaneLayout` applies each as soon as its
+splitter has room (the debug splitter waits until its tab is first shown) and sets the
+minimum panel sizes only after moving the splitter inside them. `ListCopy` adds
+Copy row / Copy value / Copy all rows to the debug table and the Test log file grids.
+Non-regex families are shown through `ParserCore.StructuredDebug`, which reports each
+event as a match and each token as a group, so the grid, highlights and capture
+stepping need no family-specific code. `Theme` owner-draws tab headers in the theme
+colors.
 
 ### TokenColors.cs
 
@@ -92,6 +138,12 @@ differences. Read-only controls must not apply undo commands.
 Stores the bundled English topic catalog as `HelpTopic` records. It documents product
 behavior and connector concepts with source page references. Keep limitations in
 sync with the implementation; do not describe an unsupported conversion as executed.
+
+Keep each topic easy to read: start every section with a heading line (60 characters
+at most, no closing period, after a blank line), keep paragraphs short, and write
+options and steps as lists (`- ` or `1. `). `IsHeading` recognizes heading lines; both
+help windows draw them in bold. A UI test checks that every topic has headings and no
+line longer than 500 characters. Copy changed core topics into `docs/USER_GUIDE.md`.
 
 ### HelpUi.cs
 

@@ -7,7 +7,7 @@ using System.Text.RegularExpressions;
 namespace ParserCore;
 
 /// <summary>Small allowlisted interpreter. No scripts, reflection, network access or arbitrary code execution.</summary>
-public static class EventExpressions
+public static partial class EventExpressions
 {
     private static readonly Dictionary<string, string[]> TimestampFormats = new(StringComparer.Ordinal)
     {
@@ -25,6 +25,15 @@ public static class EventExpressions
         ["MMM dd HH:mm:ss"] = ["MMM dd HH:mm:ss", "MMM  d HH:mm:ss", "MMM d HH:mm:ss"],
         ["MMM  d HH:mm:ss"] = ["MMM  d HH:mm:ss", "MMM dd HH:mm:ss", "MMM d HH:mm:ss"],
         ["MMM dd HH:mm:ss yyyy"] = ["MMM dd HH:mm:ss yyyy", "MMM  d HH:mm:ss yyyy", "MMM d HH:mm:ss yyyy"],
+        // CEF standard, Appendix A (rt, end, start and similar fields). A trailing zzz is a time zone name or offset
+        // (UTC, PST, GMT+01:00, +0100) that replaces the parser's default time zone; a missing year means the current year.
+        ["MMM dd HH:mm:ss.SSS"] = MonthDay("MMM dd HH:mm:ss.fff", "MMM dd HH:mm:ss.FFFFFFF"),
+        ["MMM dd HH:mm:ss zzz"] = MonthDay("MMM dd HH:mm:ss"),
+        ["MMM dd HH:mm:ss.SSS zzz"] = MonthDay("MMM dd HH:mm:ss.fff", "MMM dd HH:mm:ss.FFFFFFF"),
+        ["MMM dd yyyy HH:mm:ss"] = MonthDay("MMM dd yyyy HH:mm:ss"),
+        ["MMM dd yyyy HH:mm:ss.SSS"] = MonthDay("MMM dd yyyy HH:mm:ss.fff", "MMM dd yyyy HH:mm:ss.FFFFFFF"),
+        ["MMM dd yyyy HH:mm:ss zzz"] = MonthDay("MMM dd yyyy HH:mm:ss"),
+        ["MMM dd yyyy HH:mm:ss.SSS zzz"] = MonthDay("MMM dd yyyy HH:mm:ss.fff", "MMM dd yyyy HH:mm:ss.FFFFFFF"),
         ["EEE MMM dd HH:mm:ss yyyy"] = ["ddd MMM dd HH:mm:ss yyyy", "ddd MMM  d HH:mm:ss yyyy", "ddd MMM d HH:mm:ss yyyy"],
         ["EEE, MMM d, ''yy"] = ["ddd, MMM d, 'yy"],
         ["yyyyMMdd'T'HHmmssSSS"] = ["yyyyMMdd'T'HHmmssfff"],
@@ -48,6 +57,10 @@ public static class EventExpressions
         ["yyyy-MM-dd'T'HH:mm:ssZ"] = ["yyyy-MM-dd'T'HH:mm:sszzz", "yyyy-MM-dd'T'HH:mm:sszz", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz"],
         ["yyyy-MM-dd'T'HH:mm:ss.SSSZ"] = ["yyyy-MM-dd'T'HH:mm:ss.fffzzz", "yyyy-MM-dd'T'HH:mm:ss.fffzz", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz", "yyyy-MM-dd'T'HH:mm:sszzz"]
     };
+
+    /// <summary>.NET patterns for a "MMM dd …" Java pattern: a two-digit day, a space-padded day ("Jan  5") and a single digit.</summary>
+    private static string[] MonthDay(params string[] patterns) =>
+        [.. patterns.SelectMany(p => new[] { p, p.Replace("MMM dd", "MMM  d", StringComparison.Ordinal), p.Replace("MMM dd", "MMM d", StringComparison.Ordinal) })];
 
     private static readonly Dictionary<string, string> ProtocolNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -235,6 +248,9 @@ public static class EventExpressions
         return output.ToString();
     }
 
+    /// <summary>Start of the message thrown for a name that is neither a token, a field nor a number.</summary>
+    public const string UnknownReference = "Unknown token/reference: ";
+
     public static string? Evaluate(string expression, IReadOnlyDictionary<string, string?> values, int depth = 0, TimeZoneInfo? timeZone = null)
     {
         if (depth > 32 || expression.Length > 16000)
@@ -250,7 +266,7 @@ public static class EventExpressions
                 return value;
             if (long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long number))
                 return number.ToString(CultureInfo.InvariantCulture);
-            throw new NotSupportedException("Unknown token/reference: " + text);
+            throw new NotSupportedException(UnknownReference + text);
         }
         int open = text.IndexOf('(');
         if (open < 2 || !text.EndsWith(')'))
@@ -262,7 +278,9 @@ public static class EventExpressions
             if (args.Count != n)
                 throw new FormatException($"{operation} expects {n} arguments.");
         }
-        if (operation == "__stringConstant")
+        // __getVendor names the device vendor; the connector may normalize the name against its vendor list,
+        // which the preview does not have, so it returns the name as given (quoted or not, like __stringConstant).
+        if (operation is "__stringConstant" or "__getVendor")
         {
             Arity(1);
             return Literal(args[0]);
@@ -284,9 +302,11 @@ public static class EventExpressions
             "__createOptionalTimeStampFromString", "__createTimeStampFromString",
             "__createSafeLocalTimeStamp", "__createLocalTimeStampFromSecondsSinceEpoch", "__longToTimeStamp"
         };
-        if (!supported.Contains(operation))
+        if (!supported.Contains(operation) && !GuideOperations.Contains(operation))
             throw new NotSupportedException("Unsupported operation: " + operation);
         var evaluated = args.Select(a => Evaluate(a, values, depth + 1, timeZone)).ToArray();
+        if (GuideOperations.Contains(operation))
+            return EvaluateGuideOperation(operation, evaluated, args, timeZone);
         string? first = evaluated.FirstOrDefault();
         switch (operation)
         {
@@ -422,10 +442,12 @@ public static class EventExpressions
                     throw new FormatException("Output length limit exceeded.");
                 return rxReplaced;
             case "__createOptionalTimeStampFromString":
-                Arity(2);
+                // The format is optional; yyyy-MM-dd HH:mm:ss is the default.
+                if (evaluated.Length is < 1 or > 2)
+                    throw new FormatException("__createOptionalTimeStampFromString expects 1 or 2 arguments.");
                 if (string.IsNullOrWhiteSpace(first))
                     return null;
-                return Convert(first, "TimeStamp", evaluated[1] ?? "", timeZone);
+                return Convert(first, "TimeStamp", evaluated.Length == 2 && !string.IsNullOrEmpty(evaluated[1]) ? evaluated[1]! : "yyyy-MM-dd HH:mm:ss", timeZone);
             case "__createTimeStampFromString":
                 Arity(2);
                 return Convert(first, "TimeStamp", evaluated[1] ?? "", timeZone);
@@ -666,7 +688,8 @@ public static class EventExpressions
                 TimeZoneInfo? effectiveZone = timeZone;
                 bool hasExplicitOffset = format.EndsWith("XXX", StringComparison.Ordinal) || format.EndsWith('Z') || format.EndsWith('X');
                 string normalized = value.Trim();
-                if (format.EndsWith(" z", StringComparison.Ordinal))
+                // Java z and zzz both name the zone as text after the last space.
+                if (format.EndsWith(" z", StringComparison.Ordinal) || format.EndsWith(" zzz", StringComparison.Ordinal))
                 {
                     int lastSpace = normalized.LastIndexOf(' ');
                     if (lastSpace <= 0)

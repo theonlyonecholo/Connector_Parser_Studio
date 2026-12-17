@@ -10,3 +10,7 @@ GitHub-Ready/
 *.pdb
 # Local third-party reference; not needed to run or build the C# application.
 /FlexConn_DevGuide.pdf
+# Local analysis output may include machine-specific paths and stale source excerpts.
+/graphify-out/
+# Release archives are published on GitHub Releases, not committed.
+/files/

@@ -22,11 +22,21 @@ internal sealed class HelpWindow : Form
         {
             if (topics.SelectedItem is not HelpTopic topic)
                 return;
-            content.Text = topic.Title + "\n\n" + topic.Text;
+            content.Text = topic.Title + "\n\n" + topic.Text.ReplaceLineEndings("\n");
             content.SelectAll();
             content.SelectionFont = content.Font;
             content.Select(0, topic.Title.Length);
             content.SelectionFont = Theme.HelpTitleFont;
+            // Section headings in bold; offsets match the text because it uses \n line ends only.
+            string[] lines = content.Text.Split('\n');
+            using var heading = new Font(content.Font, FontStyle.Bold);
+            for (int i = 0, offset = 0; i < lines.Length; offset += lines[i].Length + 1, i++)
+            {
+                if (!HelpTopics.IsHeading(lines, i))
+                    continue;
+                content.Select(offset, lines[i].Length);
+                content.SelectionFont = heading;
+            }
             content.Select(0, 0);
             content.ScrollToCaret();
         };

@@ -94,8 +94,14 @@ public sealed class SubmessageConfiguration
                     SetIndexed(prefix + kv.Key, kv.Value);
             SetIndexed(prefix + "pattern.count", message.Patterns.Count.ToString(CultureInfo.InvariantCulture));
             for (int p = 0; p < message.Patterns.Count; p++)
+            {
                 foreach (var kv in message.Patterns[p])
                     SetIndexed(prefix + $"pattern[{p}]." + kv.Key, kv.Value);
+                // The connector stops with "Fields for pattern [n] are not defined" when the key
+                // is missing; a pattern without captures is written with an empty fields list.
+                if (!message.Patterns[p].ContainsKey("fields"))
+                    SetIndexed(prefix + $"pattern[{p}].fields", "");
+            }
         }
         doc.RemoveWhere(k => k.StartsWith("submessage[", StringComparison.Ordinal) && !retained.Contains(k));
         // Validate references and every expression before committing to the editor.
@@ -105,6 +111,15 @@ public sealed class SubmessageConfiguration
     }
 
     public static Dictionary<string, string> NewPattern() => new(StringComparer.Ordinal) { ["regex"] = "(.*)", ["fields"] = "event.message" };
+    /// <summary>Reports patterns without a fields key, which the connector rejects when it loads the parser.</summary>
+    public IEnumerable<string> MissingFieldsDiagnostics()
+    {
+        for (int message = 0; message < Messages.Count; message++)
+            for (int pattern = 0; pattern < Messages[message].Patterns.Count; pattern++)
+                if (!Messages[message].Patterns[pattern].ContainsKey("fields"))
+                    yield return $"submessage[{message}].pattern[{pattern}] has no fields key. The connector stops loading the parser with \"Fields for pattern [{pattern}] are not defined\". Fix: add submessage[{message}].pattern[{pattern}].fields= (empty when the regex captures nothing), or save the pattern again in Submessages.";
+    }
+
     /// <summary>Reports exact repetitions within each ordered definition.</summary>
     public IEnumerable<string> DuplicatePatternDiagnostics()
     {

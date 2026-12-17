@@ -20,7 +20,9 @@ marks them incomplete rather than guessing a parser type.
 | Delimited | `.sdkfilereader.properties` | `delimiter`, `delimited.delimiter` | `examples/formats/firewall-csv.sdkfilereader.properties` |
 | Key-value | `.sdkkeyvaluefilereader.properties`, `.keyvalueparser.properties` | `key.delimiter`, `key.value.delimiter` | `examples/formats/sysmon-kv.sdkkeyvaluefilereader.properties` |
 | XML | `.xmlparser.properties`, `.sdkxmlfilereader.properties` | `trigger.node.location`, `namespace[n].*`, XPath `/@`, `[@` and `//` | `examples/formats/windows-event.xmlparser.properties` |
+| XML (XQuery) | `.xqueryparser.properties` | `trigger.node.expression` | `examples/formats/scan-report.xqueryparser.properties` |
 | Database | `.sdkdatabase.properties`, `.sdkibdatabase.properties`, `.sdktbdatabase.properties` | `query` | `examples/formats/audit-db.sdkdatabase.properties` |
+| SNMP | `.snmptrap.properties`, `.sdksnmptrap.properties` | `trap.types`, `token[n].oid` | `examples/formats/door-access.sdksnmptrap.properties` |
 
 Without a file name (a pasted parser), some locations fit both JSON and XML. URL-style
 keys (`http://...`) and keys that start with `@` (`@odata.type`, `@timestamp`) are JSON
@@ -44,6 +46,39 @@ A duplicate token name produces a warning; the last non-null value wins.
 `examples/formats/waf-report.*` shows node paths with expected
 fields.
 
+## XQuery parsers
+
+XQuery parsers (`*.xqueryparser.properties`) are previewed by the XML evaluator:
+
+- `trigger.node.expression` selects the event nodes; each node is one event. A
+  relative trigger (`Event`, `Events/Event`) is read from the document node and,
+  if that finds nothing, from the document element.
+- `hop.node.count`, `hop.node[n].name` and `hop.node[n].expression` name nodes on
+  the way to the trigger. A later expression refers to them as `$name`. Hops the
+  trigger depends on are iterated like nested loops; any other hop takes the match
+  that contains the event (else the first match).
+- `$root` is the document. `root.nodes=name` renames it; the connector can supply
+  more than one document there, but the preview has only one, so further names
+  stay empty (with a warning).
+- `token[n].expression` is evaluated from `token[n].node`: the trigger node when
+  it is empty or `.`, else a hop name or `root`. The trigger node is also
+  `$` + `trigger.node.name`, or the last element name of the trigger path.
+- `namespace[n].prefix=default` declares the document's default namespace, so
+  unprefixed names match it.
+- `extraevent.count` and `extraevent[n].filename` run more XQuery parsers on the
+  same document. The file is the name plus `.xqueryparser.properties`, resolved
+  under the parser's folder (a leading folder equal to that folder's name is
+  also tried without it). Their events follow the main parser's.
+
+The preview evaluates XPath 1.0 with these variables. It translates the XQuery
+that connector parsers commonly use: value comparisons (`eq`, `ne`, `lt`, `le`,
+`gt`, `ge`), the `fn:` prefix and top-level comma sequences (as unions). It also
+evaluates `exists`, `empty`, `lower-case`, `upper-case`, `ends-with`,
+`string-join`, `matches` and `replace`. FLWOR (`for`, `let`), `if … then … else`
+and element constructors are reported as not evaluated. When an expression
+selects several nodes, the first one is the value. Confirm results in the
+connector.
+
 ## JSON parsers
 
 JSON parsers select each event root with `trigger.node.location` (`/` for a
@@ -57,6 +92,40 @@ Optional properties include `token[n].isarray=true` to join array elements and
 `additionaldata.*`. Escaped JSON pointer segments (`~1`, `~0`) and literal keys
 containing `/` (such as Azure `http://schemas.microsoft.com/identity/claims/...`
 keys) are both supported.
+
+### JSON token formats
+
+Three `token[n].format` values change what a JSON token holds.
+
+- `__uri()` writes every leaf below the node as `path:value`, joined with `|/`. The path
+  starts with the node's own name (the last segment of the location) and adds each object
+  key; array items add nothing. Values are JSON text, so strings keep their quotes:
+  `actors/name:"carol"|/actors/kind:"User"|/actors/size:3`. Regular expressions then pick
+  values from that text.
+- `__collection(keyField, withPrefix, withPostfix, keyFieldMapFileName)` turns an array of
+  objects into named tokens. For each object, the value of `keyField` is the key, and each
+  other member becomes a token named `[node->]key[->member]`: `withPrefix` adds the node's
+  name and `withPostfix` the member's (both default to `true`). The optional map file holds
+  `key,name` lines that replace raw keys with readable names; it is read from the parser's
+  folder, then from the dependency root. The array token itself has no value, the mappings
+  use the generated names (for example `event.sourceUserName=Owner` for
+  `{"Name":"Owner","Value":"dana"}` with `__collection(Name,false,false)`), and on a node that
+  is not an array the format is ignored. The guide's text puts spaces around `->`; its
+  examples do not, and neither does the preview. String values are the text; objects and
+  arrays are JSON. Because the names depend on each event's array, a mapping that names one
+  this event lacks reads as null, with a note, rather than failing the event.
+- `__subParse(mapFileName)` runs a sub-parser chosen by the token's value. The map file
+  (`key,name` lines, from the parser's folder or the dependency root) gives a name for each
+  value; `name.jsonparser.properties`, beside the map file or under the dependency root,
+  then parses the same event node, and its fields are merged over the parent's. The token
+  keeps its value. A value the map lacks leaves the parent event as it is, with a note, as
+  the connector logs an error and goes on; a mapped sub-parser that cannot be found or
+  loaded makes the preview incomplete. Sub-parsers need a dependency root.
+
+Example (invented): `token[0].location=kind`, `token[0].format=__subParse(cloud.subparsers.map.csv)`,
+with the line `7,storage/storage.audit` in the map, sends events whose `kind` is 7 to
+`storage/storage.audit.jsonparser.properties`, which typically sets
+`trigger.node.location=/` and reads the same object.
 
 Open **Tokens…** in JSON mode to edit `trigger.node.location` and token paths in
 `JsonTokensDialog`, or use **Discover from JSON** to populate leaf paths from
@@ -117,6 +186,72 @@ arrays, CSV with a header row, or key=value lines. **Discover from sample**
 reads sample columns and can also extract projected column names and aliases from
 `SELECT ... FROM`. Event preview adds a diagnostic noting that database rows are
 simulated offline.
+
+Database parsers can omit token declarations when mappings name the
+query's result columns directly (`event.sourceUserName=BADGE_USER`). Without
+`token.count` or `token[n]` keys, the workbench takes the columns of the SELECT list
+(aliases, `CAST(... AS name)`, `EXTRACT(... FROM ...)` kept whole) as the tokens, plus
+the connector's `_DB_*` values that the mappings use (`_DB_HOST` and others; the
+connector fills them at run time, so add them to the sample row to preview them).
+Columns match without regard to case, as JDBC column labels do; sample-row columns
+outside the SELECT list pass through; and a column the query does not return reads as
+null with a note, so `__oneOf(EVENT_LABEL,NOTE)` falls through to the column that
+exists. With declared tokens, an unknown reference is still an error.
+
+Worked example (invented): a badge-audit table.
+
+```properties
+query=SELECT ev_time, LOWER(badge_user) AS badge_user, gate.gate_ip GATE_IP \
+    FROM badge_audit gate WHERE ev_time > ?
+event.deviceVendor=__getVendor("Example Badges")
+event.sourceUserName=BADGE_USER
+event.destinationAddress=gate_ip
+event.deviceHostName=_DB_HOST
+```
+
+The sample row `{"EV_TIME":"2026-01-15","BADGE_USER":"alice","GATE_IP":"192.0.2.44"}`
+gives `sourceUserName=alice` and `destinationAddress=192.0.2.44`; Diagnostics notes that
+`_DB_HOST` comes from the connector.
+
+## SNMP trap parsers
+
+SNMP trap parsers come in two forms, both named after the trap type `N` they
+receive:
+
+- `sdksnmp.N.snmptrap.properties` fills the tokens in varbind order: varbind 0
+  is `token[0]`. Traps whose `Trap Type` is not `N` are skipped.
+- `sdksnmp.N.sdksnmptrap.properties` lists the trap types to capture in
+  `trap.types` (for example `trap.types=0,1,6`), which must come before
+  `token.count`, and names each token's varbind with `token[n].oid`. A varbind
+  whose OID adds an instance suffix (`1.3.6.1.4.1.32473.2.1.3.0` for
+  `token[n].oid=1.3.6.1.4.1.32473.2.1.3`) also matches. `trap.types` or any
+  `token[n].oid` identifies the family when the file has no name yet.
+
+The connector receives traps over UDP; the preview reads them from text pasted
+into **Message**, in either of two styles:
+
+```text
+Received SNMPv1 trap
+    Generating Agent : 192.0.2.40
+    Trap Type : 6
+VarBind #0
+    1.3.6.1.4.1.32473.2.1.1.0
+    StringValue: dc-north-01
+```
+
+```text
+.1.3.6.1.4.1.32473.2.1.1.0 = STRING: "dc-south-02"
+.1.3.6.1.4.1.32473.2.1.5.0 = IpAddress: 203.0.113.9
+```
+
+The first is the dump the connector logs for a trap it is not configured for;
+`StringValue` is used, not the Java byte-array `Value`. The second is one
+`OID = value` line per varbind, as snmptrapd prints them; type prefixes and
+quotes are removed. An empty line or a `Received SNMP` line starts the next
+trap, and each trap is one event. The working-setting field edits `trap.types`;
+**Tokens…** discovers the varbind OIDs of the first trap and writes
+`trap.types` before `token.count`. Warnings note a `trap.types` placed after
+`token.count`, OID tokens without `trap.types`, and varbinds that no token reads.
 
 ## Chaining formats with extra processors
 
@@ -180,8 +315,15 @@ to 8 levels, and paths outside the dependency root are rejected.
 - `examples/formats/waf-report.xmlparser.properties` (`.xml`, `.expected.json`):
   node-path XML parser (`unique.element.path`, `child(...)`, filters,
   `attribute(...)`, `parent`) for a fictional web application firewall report.
+- `examples/formats/scan-report.xqueryparser.properties` (`.xml`): XQuery parser
+  for a fictional scanner report with hop nodes, `token[n].node`, a default
+  namespace, `ne`, `fn:upper-case` and a `$root` lookup by reference.
 - `examples/formats/audit-db.sdkdatabase.properties` (`.json`,
   `.expected.json`): database parser tested offline against JSON sample rows.
+- `examples/formats/door-access.sdksnmptrap.properties`
+  (`door-access-traps.log`): SNMP trap parser for a fictional badge-access
+  controller, with OID tokens, `trap.types=6` and traps in both input styles
+  (one of another type, which is skipped).
 - `examples/formats/syslog-kv.sdkrfilereader.properties` with
   `syslog-kv-detail.keyvalueparser.properties`: syslog regex delegating a
   key-value body via `extraprocessor[0].type=keyvalue`.
@@ -189,7 +331,7 @@ to 8 levels, and paths outside the dependency root are rejected.
 ## Scope
 
 Local evaluation is an offline authoring preview, not the connector
-runtime. Live JDBC queries, arbitrary undocumented `__`
+runtime. Live JDBC queries, SNMP reception (UDP, SNMPv3 security, MIB lookups), arbitrary undocumented `__`
 operations, `RegexToken` substitutions and connector-specific multiline ingestion
 are not executed locally. Always validate saved `.properties` files in the
 target connector before production deployment.

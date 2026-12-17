@@ -18,6 +18,7 @@ internal sealed class EventPreviewDialog : Window
     private readonly TextEditor traceView = Ui.Editor(readOnly: true), diagnosticsView = Ui.Editor(readOnly: true);
     private readonly TextBox search = Ui.Input("", "Filter fields by name, value, stage or check; every word must match. Type error or warning to list schema findings.");
     private readonly ListBox fieldList = new();
+    private readonly TextBlock fieldHistory = new() { TextWrapping = TextWrapping.Wrap, Text = "Select a field to see every stage that wrote it, with the value before and after." };
     private readonly ComboBox profileBox = new() { MinWidth = 280 };
     private readonly TabControl resultTabs;
     private readonly SchemaProfileStore profileStore;
@@ -36,8 +37,17 @@ internal sealed class EventPreviewDialog : Window
     private int revision;
     private bool closed;
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
-    internal EventPreviewDialog(string source, string sample, string? dependencyRoot = null, string? fileName = null, SchemaProfileStore? profileStore = null)
+    /// <summary>Reads Message as CEF events (CefEvents) instead of running a parser; tests and dependencies do not apply.</summary>
+    private readonly bool cef;
+
+    /// <summary>Event preview for CEF events: each line of <paramref name="sample"/> is read as the connector reads CEF.</summary>
+    internal static EventPreviewDialog ForCef(string sample, SchemaProfileStore? profileStore = null) =>
+        new("", sample, profileStore: profileStore, cef: true);
+
+    internal EventPreviewDialog(string source, string sample, string? dependencyRoot = null, string? fileName = null, SchemaProfileStore? profileStore = null,
+        bool cef = false)
     {
+        this.cef = cef;
         this.source = source;
         this.profileStore = profileStore ?? new SchemaProfileStore(Ui.LocalDataPath("schema-profiles.json"));
         this.fileName = fileName;
@@ -45,7 +55,7 @@ internal sealed class EventPreviewDialog : Window
         root = Ui.Input(dependencyRoot ?? "", "Root used to resolve extraprocessor filename paths. Choose the local equivalent of the connector's fcp/flexagent root.");
         fixture.Text = JsonSerializer.Serialize(new ExpectedEventSuite(1,
             [new("Example — edit expected fields", sample, new() { ["event.name"] = "Expected name" })]), Json);
-        Ui.Setup(this, "Event preview · dependencies · expected-field tests", 1200, 900);
+        Ui.Setup(this, cef ? "CEF event preview" : "Event preview · dependencies · expected-field tests", 1200, 900);
         prevEventButton = Ui.Button("Previous event", () => StepEvent(-1), "Show the previous triggered event in a multi-event JSON, XML, or Database sample.");
         nextEventButton = Ui.Button("Next event", () => StepEvent(1), "Show the next triggered event in a multi-event JSON, XML, or Database sample.");
         prevEventButton.IsEnabled = false;
@@ -57,16 +67,19 @@ internal sealed class EventPreviewDialog : Window
         {
             ItemsSource = new[]
             {
-                new TabItem { Header = Ui.Label("Fields"), Content = Ui.Rows("Auto,Auto,*",
+                new TabItem { Header = Ui.Label("Fields"), Content = Ui.Rows("Auto,Auto,*,Auto",
                     Ui.Columns("Auto,*", Ui.Label("Search"), search),
                     FieldHeader(),
-                    fieldList) },
+                    fieldList,
+                    new Border { Padding = new Thickness(12, 8), MaxHeight = 180, Child = new ScrollViewer { Content = fieldHistory } }) },
                 new TabItem { Header = Ui.Label("Trace"), Content = traceView },
                 new TabItem { Header = Ui.Label("Diagnostics"), Content = diagnosticsView },
                 new TabItem { Header = Ui.Label("JSON"), Content = output }
             }
         };
         search.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) ApplyFilter(); };
+        fieldList.SelectionChanged += (_, _) => ShowHistory(fieldList.SelectedItem as EventFieldRow);
+        Ui.Tip(fieldHistory, "Before/after history of the selected field, in pipeline order.");
         profileBox.SelectionChanged += (_, _) =>
         {
             if (profileBox.SelectedIndex >= 0 && profileBox.SelectedIndex < profiles.Count)
@@ -78,7 +91,7 @@ internal sealed class EventPreviewDialog : Window
         Content = new Border
         {
             Padding = new Thickness(16),
-            Child = Ui.Rows("Auto,Auto,Auto,Auto,*,Auto",
+            Child = cef ? CefLayout() : Ui.Rows("Auto,Auto,Auto,Auto,*,Auto",
                 Ui.Label("Local supported-stage preview, not the connector runtime. Unsupported steps are INCOMPLETE.\nUses the Configuration snapshot. Configured deviceTimeZone is applied when recognized; otherwise UTC is used."),
                 Ui.Columns("Auto,*,Auto", Ui.Label("Dependency root"), root,
                     Ui.AsyncButton("Choose folder…", () => Ui.Guard(this, ChooseRootAsync))),
@@ -144,7 +157,10 @@ internal sealed class EventPreviewDialog : Window
         var result = lastEvents[selectedEventIndex];
         output.Text = JsonSerializer.Serialize(result, Json);
         traceView.Text = string.Join(Environment.NewLine, result.Trace.Select(t => $"{t.Stage} · {t.Field} · {t.Before ?? "(unset)"} → {t.After ?? "(unset)"} · {t.Status}"));
-        diagnosticsView.Text = result.Diagnostics.Count == 0 ? "No diagnostics." : string.Join(Environment.NewLine, result.Diagnostics);
+        var diagnostics = result.Diagnostics.ToList();
+        if (EventNameCheck.Hint(result.Fields) is { } nameHint)
+            diagnostics.Add(nameHint);
+        diagnosticsView.Text = diagnostics.Count == 0 ? "No diagnostics." : string.Join(Environment.NewLine, diagnostics);
         var profile = SelectedProfile;
         fieldRows = EventFieldTable.Build(result, profile);
         ApplyFilter();
@@ -160,7 +176,18 @@ internal sealed class EventPreviewDialog : Window
 
     internal IReadOnlyList<EventFieldRow> VisibleRows => fieldList.ItemsSource as IReadOnlyList<EventFieldRow> ?? [];
 
-    private void ApplyFilter() => fieldList.ItemsSource = EventFieldTable.Filter(fieldRows, search.Text);
+    private void ApplyFilter()
+    {
+        fieldList.ItemsSource = EventFieldTable.Filter(fieldRows, search.Text);
+        ShowHistory(null);
+    }
+
+    /// <summary>The selected field's before/after history, or the hint when nothing is selected.</summary>
+    internal string HistoryText => fieldHistory.Text ?? "";
+
+    private void ShowHistory(EventFieldRow? row) => fieldHistory.Text = row is null
+        ? "Select a field to see every stage that wrote it, with the value before and after."
+        : "History of " + row.Field + "\n" + string.Join("\n", EventFieldTable.DescribeHistory(row));
 
     private void LoadProfiles(string? select)
     {
@@ -213,7 +240,7 @@ internal sealed class EventPreviewDialog : Window
         var grid = Ui.Columns(FieldColumns,
             new TextBlock { Text = row.Field, TextWrapping = TextWrapping.Wrap, FontWeight = FontWeight.SemiBold },
             new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap },
-            Themed(new TextBlock { Text = row.SetBy, TextWrapping = TextWrapping.Wrap }, Appearance.MutedText),
+            Themed(new TextBlock { Text = row.Changes > 1 ? $"{row.SetBy} · {row.Changes} changes" : row.SetBy, TextWrapping = TextWrapping.Wrap }, Appearance.MutedText),
             Themed(new TextBlock { Text = row.Severity.Length > 0 ? row.Severity + ": " + row.Check : EventMapping.IsAdditionalDataField(row.Field) ? "Not checked (additional data)" : "OK", TextWrapping = TextWrapping.Wrap },
                 row.Severity.Length == 0 && EventMapping.IsAdditionalDataField(row.Field) ? Appearance.MutedText : checkKey));
         Ui.Tip(grid, row.Field + " = " + (row.Value ?? "(null)") + (row.Check.Length > 0 ? "\n" + row.Check : ""));
@@ -277,9 +304,22 @@ internal sealed class EventPreviewDialog : Window
             }
         }
     }
+    /// <summary>The CEF layout: the events and the result tabs, without dependency root, tests or configuration.</summary>
+    private Control CefLayout() => Ui.Rows("Auto,Auto,Auto,*,Auto",
+        Ui.Label("Each line of the log is read as a CEF event, the way the connector's native CEF parsing reads it: header fields, extension keys\n" +
+            "(short or full names), CEF dates converted to milliseconds, unknown keys as additional data. Text before CEF: (a syslog header) is ignored."),
+        Ui.Columns("Auto,Auto,Auto,*", Ui.Label("Schema profile"), profileBox,
+            Ui.AsyncButton("Profiles…", () => Ui.Guard(this, ManageProfilesAsync), "Copy, edit and delete local schema profiles."), Ui.Label("")),
+        Ui.Bar(Ui.AsyncButton("Read events", () => Ui.Guard(this, EvaluateAsync)), prevEventButton, nextEventButton, eventCounter,
+            Ui.Help(this, "mapping")),
+        Ui.Columns("*,*", new TabControl { ItemsSource = new[] { new TabItem { Header = Ui.Label("CEF events"), Content = log } } }, resultTabs),
+        status);
+
     internal Task EvaluateAsync()
     {
         string text = log.Text, directory = root.Text ?? "";
+        if (cef)
+            return RunAsync(c => ("", "", CefEvents.Evaluate(text, c)));
         return RunAsync(c =>
         {
             var session = new EventPipelineSession(source, directory, fileName);

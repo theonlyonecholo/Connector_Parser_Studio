@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -49,7 +50,8 @@ public static class JavaRegexCheck
     };
 
     /// <summary>Scans <paramref name="pattern"/> (decoded, as stored in the regex property) for engine differences.</summary>
-    public static IReadOnlyList<JavaRegexFinding> Analyze(string pattern, string? sample = null)
+    /// <param name="ignoreCase">True when the regex runs with CASE_INSENSITIVE set outside the pattern.</param>
+    public static IReadOnlyList<JavaRegexFinding> Analyze(string pattern, string? sample = null, bool ignoreCase = false)
     {
         ArgumentNullException.ThrowIfNull(pattern);
         var findings = new List<JavaRegexFinding>();
@@ -59,7 +61,7 @@ public static class JavaRegexCheck
                 findings.Add(new(kind, message, pos));
         }
 
-        bool usesShorthand = false, usesDot = false, usesIgnoreCase = false;
+        bool usesShorthand = false, usesDot = false, usesIgnoreCase = ignoreCase, unicodeCase = false;
         bool inClass = false;
         int classStart = -1;
         for (int i = 0; i < pattern.Length; i++)
@@ -108,6 +110,14 @@ public static class JavaRegexCheck
                     case 'd' or 'D' or 'w' or 'W' or 's' or 'S' or 'b' or 'B':
                         usesShorthand = true;
                         break;
+                    case '0':
+                        int digits = JavaOctalDigits(pattern, i + 2);
+                        if (digits == 0)
+                            Add("Java error", @"\0 must be followed by an octal digit in Java (\00 is NUL); .NET reads \0 alone as NUL.", i);
+                        else if (digits == 3)
+                            Add("Differs", $@"\{pattern.Substring(i + 1, 4)}: Java reads three octal digits after \0; .NET reads at most two and takes the last digit literally. Use \uXXXX in both.", i);
+                        i += 1 + digits;
+                        continue;
                 }
                 i++;
                 continue;
@@ -161,6 +171,8 @@ public static class JavaRegexCheck
                 string all = flags.Groups[1].Value + flags.Groups[2].Value;
                 if (all.Contains('i'))
                     usesIgnoreCase = true;
+                if (flags.Groups[1].Value.Contains('u'))
+                    unicodeCase = true;
                 foreach (char f in all.Distinct())
                 {
                     if (f is 'd' or 'u' or 'U' or 'c')
@@ -175,14 +187,14 @@ public static class JavaRegexCheck
         bool hasCarriageReturn = sample is not null && sample.AsSpan().IndexOfAny('\r', '\u0085') >= 0;
         if (usesShorthand)
             Add(nonAscii ? "Differs" : "Note",
-                @"\d \w \s \b match Unicode letters and digits in .NET but only ASCII in Java (unless (?U))" +
+                @"\d \w \s use ASCII by default in Java. The default \b boundary also uses ASCII since Java 19; earlier versions recognize Unicode letters and digits" +
                 (nonAscii ? "; the sample contains non-ASCII text." : "."), -1);
         if (usesDot)
             Add(hasCarriageReturn ? "Differs" : "Note",
                 @"Without DOTALL, Java's dot also stops at \r, \u0085, \u2028 and \u2029; .NET's stops only at \n" +
                 (hasCarriageReturn ? "; the sample contains carriage returns." : "."), -1);
-        if (usesIgnoreCase && nonAscii)
-            Add("Differs", "(?i) is ASCII-only in Java unless (?u) is also set; .NET ignores case for all letters.", -1);
+        if (usesIgnoreCase && !unicodeCase && (nonAscii || pattern.Any(ch => ch > 127 && char.IsLetter(ch))))
+            Add("Differs", "Case-insensitive matching ((?i) or the ignore-case option) is ASCII-only in Java unless (?u) is also set; .NET ignores case for all letters.", -1);
         try
         {
             _ = new Regex(JavaRegexCompat.RewritePossessiveQuantifiers(pattern), RegexOptions.CultureInvariant, MatchTimeout);
@@ -192,6 +204,16 @@ public static class JavaRegexCheck
             Add(".NET error", ".NET cannot compile the pattern: " + ex.Message, -1);
         }
         return findings;
+    }
+
+    /// <summary>How many digits Java reads as the octal escape \0n, \0nn or \0mnn (m at most 3) starting at <paramref name="start"/>.</summary>
+    private static int JavaOctalDigits(string pattern, int start)
+    {
+        static bool Octal(char ch) => ch is >= '0' and <= '7';
+        int n = 0;
+        while (n < 3 && start + n < pattern.Length && Octal(pattern[start + n]))
+            n++;
+        return n == 3 && pattern[start] > '3' ? 2 : n;
     }
 
     private static string GroupBody(string pattern, int open)
@@ -215,11 +237,22 @@ public static class JavaRegexCheck
     /// <summary>
     /// Rewrites <paramref name="pattern"/> so that .NET applies Java's default semantics to \d \w \s \b
     /// (ASCII only) and, unless <paramref name="dotAll"/>, to the dot. Returns null when the pattern uses
-    /// a negated shorthand inside a character class, which this rewrite does not express.
+    /// a negated shorthand inside a character class, which this rewrite does not express. Java's \0 octal
+    /// escapes become \uXXXX and, when case is ignored (<paramref name="ignoreCase"/> or an inline (?i)) without
+    /// (?u), non-ASCII letters outside classes are matched case-sensitively as Java does. Java-only syntax is
+    /// translated too: POSIX classes (\p{Alpha}, \p{Punct}, …), \h, \R, \x{…}, class intersection [a-z&amp;&amp;[^aeiou]]
+    /// (as lookaheads) and nested class unions [a-c[x-z]].
     /// </summary>
-    public static string? EmulateJavaDefaults(string pattern, bool dotAll = false)
+    public static string? EmulateJavaDefaults(string pattern, bool dotAll = false, bool ignoreCase = false, bool legacyBoundary = false)
     {
+        if (RewriteClassOperations(pattern) is not { } rewritten)
+            return null;
+        pattern = rewritten;
+        bool asciiCase = (ignoreCase || Regex.IsMatch(pattern, @"\(\?[a-zA-Z]*i", RegexOptions.None, MatchTimeout)) &&
+            !Regex.IsMatch(pattern, @"\(\?[a-zA-Z]*u", RegexOptions.None, MatchTimeout);
         const string word = "a-zA-Z0-9_";
+        // Earlier Java runtimes used Unicode letters and digits for boundaries even with ASCII \w.
+        string boundary = legacyBoundary ? @"\p{L}\p{Nd}_" : word;
         const string space = @" \t\n\x0B\f\r";
         var sb = new StringBuilder(pattern.Length + 32);
         bool inClass = false;
@@ -238,6 +271,32 @@ public static class JavaRegexCheck
                     i = end < 0 ? pattern.Length : end + 1;
                     continue;
                 }
+                if (e is 'p' or 'P' && i + 2 < pattern.Length && pattern[i + 2] == '{' && pattern.IndexOf('}', i + 3) is int close and > 0 &&
+                    PosixClasses.TryGetValue(pattern[(i + 3)..close], out string? posix))
+                {
+                    if (inClass && e == 'P')
+                        return null;
+                    sb.Append(inClass ? posix : e == 'p' ? $"[{posix}]" : $"[^{posix}]");
+                    i = close;
+                    continue;
+                }
+                if (e == 'x' && i + 2 < pattern.Length && pattern[i + 2] == '{' && pattern.IndexOf('}', i + 3) is int hexEnd and > 0 &&
+                    int.TryParse(pattern.AsSpan(i + 3, hexEnd - i - 3), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out int codePoint) &&
+                    codePoint is >= 0 and <= 0x10FFFF)
+                {
+                    if (!Rune.IsValid(codePoint))
+                        return null;
+                    string text = char.ConvertFromUtf32(codePoint);
+                    sb.Append(string.Concat(text.Select(ch => $@"\u{(int)ch:X4}")));
+                    i = hexEnd;
+                    continue;
+                }
+                if (e == '0' && JavaOctalDigits(pattern, i + 2) is int digits and > 0)
+                {
+                    sb.Append(@"\u").Append(Convert.ToInt32(pattern.Substring(i + 2, digits), 8).ToString("X4", CultureInfo.InvariantCulture));
+                    i += 1 + digits;
+                    continue;
+                }
                 string? replacement = (inClass, e) switch
                 {
                     (false, 'd') => "[0-9]",
@@ -246,14 +305,18 @@ public static class JavaRegexCheck
                     (false, 'W') => $"[^{word}]",
                     (false, 's') => $"[{space}]",
                     (false, 'S') => $"[^{space}]",
-                    (false, 'b') => $"(?:(?<=[{word}])(?![{word}])|(?<![{word}])(?=[{word}]))",
-                    (false, 'B') => $"(?:(?<=[{word}])(?=[{word}])|(?<![{word}])(?![{word}]))",
+                    (false, 'b') => $"(?:(?<=[{boundary}])(?![{boundary}])|(?<![{boundary}])(?=[{boundary}]))",
+                    (false, 'B') => $"(?:(?<=[{boundary}])(?=[{boundary}])|(?<![{boundary}])(?![{boundary}]))",
+                    (false, 'h') => $"[{HorizontalSpace}]",
+                    (false, 'H') => $"[^{HorizontalSpace}]",
+                    (false, 'R') => @"(?:\r\n|[\n\x0B\f\r\u0085\u2028\u2029])",
                     (true, 'd') => "0-9",
                     (true, 'w') => word,
                     (true, 's') => space,
+                    (true, 'h') => HorizontalSpace,
                     _ => null
                 };
-                if (inClass && e is 'D' or 'W' or 'S')
+                if (inClass && e is 'D' or 'W' or 'S' or 'H' or 'R')
                     return null;
                 sb.Append(replacement ?? pattern.Substring(i, 2));
                 i++;
@@ -278,9 +341,204 @@ public static class JavaRegexCheck
                 sb.Append(@"[^\n\r\u0085\u2028\u2029]");
                 continue;
             }
+            if (asciiCase && c > 127 && char.IsLetter(c))
+            {
+                sb.Append("(?-i:").Append(c).Append(')');
+                continue;
+            }
             sb.Append(c);
         }
         return sb.ToString();
+    }
+
+    private const string HorizontalSpace = @" \t\xA0\u1680\u180E\u2000-\u200A\u202F\u205F\u3000";
+
+    /// <summary>Java's POSIX character classes (US-ASCII by default) as .NET class contents.</summary>
+    private static readonly Dictionary<string, string> PosixClasses = new(StringComparer.Ordinal)
+    {
+        ["Lower"] = "a-z",
+        ["Upper"] = "A-Z",
+        ["ASCII"] = @"\x00-\x7F",
+        ["Alpha"] = "a-zA-Z",
+        ["Digit"] = "0-9",
+        ["Alnum"] = "a-zA-Z0-9",
+        ["Punct"] = @"!-/:-@\[-`{-~",
+        ["Graph"] = @"!-~",
+        ["Print"] = @" -~",
+        ["Blank"] = @" \t",
+        ["Cntrl"] = @"\x00-\x1F\x7F",
+        ["XDigit"] = "0-9a-fA-F",
+        ["Space"] = @" \t\n\x0B\f\r",
+    };
+
+    /// <summary>
+    /// Rewrites Java character classes that use intersection (&amp;&amp;) or nested unions into .NET: each part of an
+    /// intersection becomes a lookahead on the same character, and nested classes become alternatives. Classes
+    /// without these operations are copied unchanged. Returns null for constructs this cannot express, such as a
+    /// negated class with an intersection.
+    /// </summary>
+    internal static string? RewriteClassOperations(string pattern)
+    {
+        var sb = new StringBuilder(pattern.Length + 16);
+        for (int i = 0; i < pattern.Length; i++)
+        {
+            char c = pattern[i];
+            if (c == '\\' && i + 1 < pattern.Length)
+            {
+                if (pattern[i + 1] == 'Q')
+                {
+                    int end = pattern.IndexOf(@"\E", i + 2, StringComparison.Ordinal);
+                    int stop = end < 0 ? pattern.Length : end + 2;
+                    sb.Append(pattern, i, stop - i);
+                    i = stop - 1;
+                    continue;
+                }
+                sb.Append(c).Append(pattern[i + 1]);
+                i++;
+                continue;
+            }
+            if (c != '[')
+            {
+                sb.Append(c);
+                continue;
+            }
+            int close = ClassEnd(pattern, i);
+            if (close < 0)
+                return null;
+            string body = pattern[(i + 1)..close];
+            if (!HasClassOperation(body))
+                sb.Append(pattern, i, close - i + 1);
+            else if (ClassExpression(body) is { } expression)
+                sb.Append(expression);
+            else
+                return null;
+            i = close;
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>The index of the ']' that closes the class opened at <paramref name="open"/>, counting nested classes.</summary>
+    private static int ClassEnd(string pattern, int open)
+    {
+        int depth = 0;
+        for (int j = open; j < pattern.Length; j++)
+        {
+            char c = pattern[j];
+            if (c == '\\')
+            {
+                j++;
+                continue;
+            }
+            if (c == '[')
+            {
+                depth++;
+                // A ']' right after '[' or '[^' is a literal.
+                if (j + 1 < pattern.Length && pattern[j + 1] == '^')
+                    j++;
+                if (j + 1 < pattern.Length && pattern[j + 1] == ']')
+                    j++;
+            }
+            else if (c == ']' && --depth == 0)
+            {
+                return j;
+            }
+        }
+        return -1;
+    }
+
+    private static bool HasClassOperation(string body)
+    {
+        for (int j = 0; j < body.Length; j++)
+        {
+            if (body[j] == '\\')
+            {
+                j++;
+                continue;
+            }
+            if (body[j] == '[' || (body[j] == '&' && j + 1 < body.Length && body[j + 1] == '&'))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>A .NET expression for one Java class body with &amp;&amp; or nested classes, or null.</summary>
+    private static string? ClassExpression(string body)
+    {
+        var parts = new List<string>();
+        int depth = 0, start = 0;
+        for (int j = 0; j < body.Length; j++)
+        {
+            char c = body[j];
+            if (c == '\\')
+            {
+                j++;
+                continue;
+            }
+            if (c == '[')
+                depth++;
+            else if (c == ']')
+                depth--;
+            else if (depth == 0 && c == '&' && j + 1 < body.Length && body[j + 1] == '&')
+            {
+                parts.Add(body[start..j]);
+                start = j + 2;
+                j++;
+            }
+        }
+        parts.Add(body[start..]);
+        if (parts.Count > 1 && body.StartsWith('^'))
+            return null; // Java negates the first operand only; not rewritten.
+        var expressions = new List<string>();
+        foreach (string part in parts)
+        {
+            if (UnionExpression(part) is not { } expression)
+                return null;
+            expressions.Add(expression);
+        }
+        return expressions.Count == 1 ? expressions[0]
+            : "(?:" + string.Concat(expressions.Skip(1).Select(e => $"(?={e})")) + expressions[0] + ")";
+    }
+
+    /// <summary>A class operand: plain members plus nested classes, as one class or an alternation of classes.</summary>
+    private static string? UnionExpression(string part)
+    {
+        bool negated = part.StartsWith('^');
+        string members = negated ? part[1..] : part;
+        var plain = new StringBuilder();
+        var nested = new List<string>();
+        for (int j = 0; j < members.Length; j++)
+        {
+            char c = members[j];
+            if (c == '\\' && j + 1 < members.Length)
+            {
+                plain.Append(c).Append(members[j + 1]);
+                j++;
+                continue;
+            }
+            if (c == '[')
+            {
+                int close = ClassEnd(members, j);
+                if (close < 0)
+                    return null;
+                string inner = members[(j + 1)..close];
+                string? expression = HasClassOperation(inner) ? ClassExpression(inner) : "[" + inner + "]";
+                if (expression is null)
+                    return null;
+                nested.Add(expression);
+                j = close;
+                continue;
+            }
+            plain.Append(c);
+        }
+        if (nested.Count == 0)
+            return plain.Length == 0 ? null : $"[{(negated ? "^" : "")}{plain}]";
+        if (negated)
+            return null; // [^a[b]]: Java's reading differs between versions; not rewritten.
+        var alternatives = new List<string>();
+        if (plain.Length > 0)
+            alternatives.Add($"[{plain}]");
+        alternatives.AddRange(nested);
+        return alternatives.Count == 1 ? alternatives[0] : "(?:" + string.Join("|", alternatives) + ")";
     }
 
     /// <summary>
@@ -293,26 +551,27 @@ public static class JavaRegexCheck
         ArgumentNullException.ThrowIfNull(pattern);
         ArgumentNullException.ThrowIfNull(samples);
         var used = samples.Take(MaxSamples).Select(s => s.Length > MaxSampleLength ? s[..MaxSampleLength] : s).ToArray();
-        var findings = Analyze(pattern, string.Concat(used.Take(20)));
+        var findings = Analyze(pattern, string.Concat(used.Take(20)), ignoreCase);
         var options = RegexOptions.CultureInvariant |
             (ignoreCase ? RegexOptions.IgnoreCase : 0) | (multiline ? RegexOptions.Multiline : 0) | (dotAll ? RegexOptions.Singleline : 0);
         Regex? dotnet = TryCompile(JavaRegexCompat.RewritePossessiveQuantifiers(pattern), options);
-        string? emulatedText = EmulateJavaDefaults(JavaRegexCompat.RewritePossessiveQuantifiers(pattern), dotAll);
-        Regex? emulated = emulatedText is null ? null : TryCompile(emulatedText, options);
-        if (emulatedText is null)
-            findings = [.. findings, new("Note", @"Negated shorthands (\D \W \S) inside [...] cannot be rewritten; the Java-defaults run was skipped.", -1)];
-
+        bool legacyBoundary = false;
         IReadOnlyList<(bool Matched, string?[] Groups)>? java = null;
         string? javaStatus = null;
         if (javaExecutable is not null)
         {
             int flags = (ignoreCase ? CaseInsensitive : 0) | (multiline ? Multiline : 0) | (dotAll ? DotAll : 0);
-            (java, javaStatus) = RunJava(javaExecutable, pattern, flags, used, cancellation);
+            (java, javaStatus) = RunJava(javaExecutable, pattern, flags, used, cancellation, out legacyBoundary);
         }
         else
         {
             javaStatus = "No Java runtime found (set JAVA_HOME or add java to PATH) — compared against .NET with Java's default semantics only.";
         }
+
+        string? emulatedText = EmulateJavaDefaults(JavaRegexCompat.RewritePossessiveQuantifiers(pattern), dotAll, ignoreCase, legacyBoundary);
+        Regex? emulated = emulatedText is null ? null : TryCompile(emulatedText, options);
+        if (emulatedText is null)
+            findings = [.. findings, new("Note", "Java emulation skipped because the pattern cannot be expressed safely in .NET.", -1)];
 
         var results = new List<JavaRegexSample>(used.Length);
         for (int i = 0; i < used.Length; i++)
@@ -454,7 +713,8 @@ public static class JavaRegexCheck
                     out.println("ERROR\t" + enc.encodeToString(ex.getMessage().getBytes(StandardCharsets.UTF_8)));
                     return;
                 }
-                out.println("OK");
+                // Detect the runtime's boundary behavior, including backports.
+                out.println(Pattern.matches("a\\b.", "a\u00e9") ? "OK" : "OK_LEGACY");
                 String line;
                 while ((line = in.readLine()) != null) {
                     Matcher m = p.matcher(new String(dec.decode(line), StandardCharsets.UTF_8));
@@ -476,8 +736,9 @@ public static class JavaRegexCheck
 
     /// <summary>Runs <see cref="ProbeSource"/> with java (source-file mode, Java 11+) and parses its line protocol.</summary>
     internal static (IReadOnlyList<(bool Matched, string?[] Groups)>? Results, string Status) RunJava(string javaExecutable,
-        string pattern, int flags, IReadOnlyList<string> samples, CancellationToken cancellation)
+        string pattern, int flags, IReadOnlyList<string> samples, CancellationToken cancellation, out bool legacyBoundary)
     {
+        legacyBoundary = false;
         string dir = Path.Combine(Path.GetTempPath(), "parser-designer-java-" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -528,6 +789,9 @@ public static class JavaRegexCheck
             }
             if (lines[0].StartsWith("ERROR\t", StringComparison.Ordinal))
                 return ([], "Java cannot compile the pattern: " + Encoding.UTF8.GetString(Convert.FromBase64String(lines[0][6..])));
+            if (lines[0] is not ("OK" or "OK_LEGACY") || lines.Length != samples.Count + 1)
+                return (null, "Java returned an incomplete or invalid comparison.");
+            legacyBoundary = lines[0] == "OK_LEGACY";
             var results = new List<(bool, string?[])>(samples.Count);
             foreach (string line in lines.Skip(1))
             {

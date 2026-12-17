@@ -125,6 +125,8 @@ internal sealed class EditHistory(TextBoxBase editor)
 internal sealed class UndoTextBox : TextBox
 {
     private readonly EditHistory history;
+    /// <summary>Raised after the caret, selection or scroll position may have changed (for line numbers and Ln/Col).</summary>
+    public event EventHandler? ViewChanged;
     public UndoTextBox()
     {
         history = new(this);
@@ -144,7 +146,12 @@ internal sealed class UndoTextBox : TextBox
             base.WndProc(ref m);
         }
         finally { history?.End(); }
+        if (ViewChanged is not null && IsViewMessage(m))
+            ViewChanged(this, EventArgs.Empty);
     }
+    // Scrolling, keys, mouse selection, text replacement and size changes.
+    private static bool IsViewMessage(Message m) => m.Msg is 0x0005 or 0x000C or 0x0100 or 0x0101 or 0x0102 or 0x0114 or 0x0115 or 0x0201 or 0x0202
+        or 0x020A or 0x00B1 or 0x00B6 or 0x00B7 or 0x00C2 || m.Msg == 0x0200 && ((long)m.WParam & 1) != 0;
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData) => history.Command(keyData) || base.ProcessCmdKey(ref msg, keyData);
 }
 

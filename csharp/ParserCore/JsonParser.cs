@@ -11,7 +11,20 @@ public sealed record JsonTokenDefinition(int Index, string Name, string Location
 public sealed record JsonLeaf(string Path, string Value, string SuggestedType, int ValueIndex, int ValueLength);
 public sealed record JsonExtractedToken(int Index, string Name, string Location, bool Found, string? Value, int ValueIndex, int ValueLength);
 public sealed record JsonEventResult(int EventIndex, string TriggerPath, IReadOnlyList<JsonExtractedToken> Tokens,
-    IReadOnlyDictionary<string, string?> AdditionalData);
+    IReadOnlyDictionary<string, string?> AdditionalData)
+{
+    /// <summary>The event node's JSON text, which __subParse sub-parsers read.</summary>
+    public string? EventJson
+    {
+        get; init;
+    }
+
+    /// <summary>Problems with token formats (__collection) in this event.</summary>
+    public IReadOnlyList<string> FormatWarnings
+    {
+        get; init;
+    } = [];
+}
 public sealed record JsonEvaluationResult(bool Success, string Status, IReadOnlyList<JsonEventResult> Events, string? Error = null);
 
 /// <summary>Bounded offline evaluator for connector JSON parsers (trigger.node.location + token[n].location).</summary>
@@ -183,6 +196,8 @@ public sealed partial class JsonParserEvaluator
             cancellation.ThrowIfCancellationRequested();
             var (node, nodePath) = eventNodes[e];
             var extracted = new List<JsonExtractedToken>(tokens.Length);
+            var generated = new List<JsonExtractedToken>();
+            var formatWarnings = new List<string>();
             var mappedPaths = new HashSet<string>(StringComparer.Ordinal);
             foreach (var token in tokens)
             {
@@ -217,7 +232,19 @@ public sealed partial class JsonParserEvaluator
                 if (found)
                 {
                     mappedPaths.Add(resolvedSpanPath);
-                    string? value = ExtractValue(target, token.IsArray);
+                    var format = ReadFormat(token.Format);
+                    string? value;
+                    if (format.Name == "__collection" && target.ValueKind == JsonValueKind.Array)
+                    {
+                        // The array itself is not a token; its objects become named tokens.
+                        foreach (var (name, itemValue) in CollectionTokens(target, LastSegment(token.Location), format.Args, formatWarnings))
+                            generated.Add(new(tokens.Length + generated.Count, name, token.Location, true, itemValue, -1, 0));
+                        value = null;
+                    }
+                    else if (format.Name == "__uri")
+                        value = UriText(target, LastSegment(token.Location));
+                    else
+                        value = ExtractValue(target, token.IsArray);
                     var span = spans.TryGetValue(resolvedSpanPath, out var loc) ? loc : (Index: -1, Length: 0);
                     int shiftedIndex = span.Index >= 0 ? baseOffset + span.Index : -1;
                     extracted.Add(new(token.Index, token.Name, token.Location, true, value, shiftedIndex, span.Length));
@@ -232,7 +259,12 @@ public sealed partial class JsonParserEvaluator
             if (additionalDataEnabled)
                 CollectAdditionalData(node, nodePath, "", mappedPaths, additional, cancellation);
 
-            results.Add(new(baseEventIndex + e, nodePath, extracted, additional));
+            extracted.AddRange(generated);
+            results.Add(new(baseEventIndex + e, nodePath, extracted, additional)
+            {
+                EventJson = node.GetRawText(),
+                FormatWarnings = formatWarnings
+            });
         }
         return results;
     }

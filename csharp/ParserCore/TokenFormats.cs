@@ -8,7 +8,7 @@ public static class TokenFormats
     {
         "Date" => ["MM/dd/yyyy", "yyyy-MM-dd", "dd.MM.yyyy"],
         "Time" => ["HH:mm:ss", "HH:mm:ss.SSS", "hh:mm:ss a"],
-        "TimeStamp" => ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm:ss.SSS", "yyyy-MM-dd'T'HH:mm:ssZ", "MMM dd HH:mm:ss", "MM/dd/yyyy HH:mm:ss", "yyyy.MM.dd G 'at' HH:mm:ss z", "EEE, MMM d, ''yy"],
+        "TimeStamp" => ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm:ss.SSS", "yyyy-MM-dd'T'HH:mm:ssZ", "MMM dd HH:mm:ss", "MMM dd yyyy HH:mm:ss.SSS zzz", "MM/dd/yyyy HH:mm:ss", "yyyy.MM.dd G 'at' HH:mm:ss z", "EEE, MMM d, ''yy"],
         "RegexToken" => ["s/From: (.*)/$1/", "s/(.*)/$1/"],
         _ => []
     };

@@ -39,13 +39,20 @@ internal static class Icons
         ["previous"] = "M21,12 L3,12 M9,6 L3,12 L9,18",
         ["up"] = "M12,21 L12,3 M6,9 L12,3 L18,9",
         ["down"] = "M12,3 L12,21 M6,15 L12,21 L18,15",
-        ["edit"] = "M4,16 L16,4 L20,8 L8,20 L3,21 Z M13,7 L17,11"
+        ["edit"] = "M4,16 L16,4 L20,8 L8,20 L3,21 Z M13,7 L17,11",
+        ["recent"] = "M12,3 A9,9 0 1 1 11.99,3 M12,7 L12,12 L16,14",
+        ["reload"] = "M20,12 A8,8 0 1 1 17.7,6.3 M18,2 L18,7 L13,7",
+        ["font"] = "M3,20 L9,4 L15,20 M5.3,14 L12.7,14 M16,9 L22,9 M19,9 L19,20"
     };
 
     private static string Key(string label)
     {
         if (label.StartsWith("Previous", StringComparison.Ordinal))
             return "previous";
+        if (label.StartsWith("Recent", StringComparison.Ordinal))
+            return "recent";
+        if (label.StartsWith("Reload", StringComparison.Ordinal))
+            return "reload";
         if (label.StartsWith("Next", StringComparison.Ordinal))
             return "arrow";
         if (label == "Earlier")
@@ -80,10 +87,12 @@ internal static class Icons
             return "branch";
         if (label.StartsWith("Event mapping", StringComparison.Ordinal) || label.StartsWith("Choose event", StringComparison.Ordinal) || label.StartsWith("Category maps", StringComparison.Ordinal))
             return "mapping";
-        if (label.StartsWith("Event preview", StringComparison.Ordinal))
+        if (label.StartsWith("Event preview", StringComparison.Ordinal) || label.StartsWith("CEF events", StringComparison.Ordinal))
             return "search";
         if (label.StartsWith("Severity", StringComparison.Ordinal) || label.StartsWith("Manage", StringComparison.Ordinal))
             return "settings";
+        if (label.StartsWith("Fonts", StringComparison.Ordinal))
+            return "font";
         if (label.StartsWith("Help", StringComparison.Ordinal))
             return "help";
         if (label.StartsWith("+", StringComparison.Ordinal) || label.StartsWith("Add", StringComparison.Ordinal))

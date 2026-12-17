@@ -5,7 +5,8 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'packaging-content.ps1')
 $repositoryRoot = Split-Path $PSScriptRoot -Parent
 if ([string]::IsNullOrWhiteSpace($Destination)) {
-    $Destination = Join-Path $repositoryRoot 'GitHub-Ready/Connector-Parser-Studio'
+    $version = ([xml](Get-Content -LiteralPath (Join-Path $repositoryRoot 'csharp/Directory.Build.props') -Raw)).Project.PropertyGroup.Version
+    $Destination = Join-Path $repositoryRoot "GitHub-Ready/Connector-Parser-Studio-$version-winforms"
 }
 $Destination = [IO.Path]::GetFullPath($Destination)
 if (Test-Path -LiteralPath $Destination) { throw "Destination already exists: $Destination. Choose a new empty destination." }
