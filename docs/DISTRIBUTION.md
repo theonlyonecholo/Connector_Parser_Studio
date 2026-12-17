@@ -1,8 +1,8 @@
 # Original WinForms Windows application
 
-For the new Avalonia 2.0 edition, see the [cross-platform guide](CROSS_PLATFORM.md).
+For the Avalonia edition, see the [cross-platform guide](CROSS_PLATFORM.md).
 
-This edition shares the solution version (**2.8.9**, set once in `csharp/Directory.Build.props`)
+This edition shares the solution version (**2.8.10**, set once in `csharp/Directory.Build.props`)
 and includes an English interface, tooltips and offline help.
 
 Start `ConnectorParserStudio.Windows.exe` from this directory. Keep these files together:
