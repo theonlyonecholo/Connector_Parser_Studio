@@ -39,12 +39,222 @@ internal static class Program
                 yield return descendant;
         }
     }
+    private static void Require(bool condition, string message)
+    {
+        if (!condition)
+            throw new Exception(message);
+    }
+    private static void Key(Control control, Keys keys) =>
+        typeof(Control).GetMethod("OnKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(control, [new KeyEventArgs(keys)]);
+
+    /// <summary>Theme, fonts, zoom, Find/Replace and recent files added to the WinForms edition in 2.8.8.</summary>
+    private static void CheckAppearanceAndEditorTools(string output)
+    {
+        using var studio = new ParserDesigner.MainForm();
+        studio.ShowInTaskbar = false;
+        studio.Opacity = 0;
+        studio.Show();
+        PumpUntil(() => Field<object?>(studio, "result") is not null);
+        var toolbar = Descendants(studio).OfType<ToolStrip>().Single(t => t.Name == "MainToolbar");
+        var view = toolbar.Items.OfType<ToolStripDropDownButton>().Single(i => i.Text == "View");
+        string[] viewItems = view.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text!).ToArray();
+        Require(new[] { "Light theme", "Dark theme", "System theme", "Fonts and theme…", "Find…   Ctrl+F", "Replace…   Ctrl+H", "Zoom in   Ctrl +", "Reset zoom   Ctrl 0" }.All(viewItems.Contains),
+            "View menu offers theme, fonts, Find/Replace and zoom");
+        var fileMenu = toolbar.Items.OfType<ToolStripDropDownButton>().Single(i => i.Text == "File");
+        var recentMenu = fileMenu.DropDownItems.OfType<ToolStripMenuItem>().Single(i => i.Name == "RecentFiles");
+
+        var source = Field<TextBox>(studio, "source");
+        var message = Field<RichTextBox>(studio, "message");
+        var report = Field<TextBox>(studio, "report");
+        Require(source.BackColor.ToArgb() == Color.White.ToArgb() && message.Font.SizeInPoints == 11 && source.Font.Name == "Consolas", "default theme and fonts are light, Consolas 10/11 pt");
+        Require(ParserDesigner.Theme.Change(ParserDesigner.Theme.Current with { Theme = ParserDesigner.ThemeChoice.Dark }) is null, "dark theme is saved");
+        Application.DoEvents();
+        Require(source.BackColor.GetBrightness() < 0.2 && studio.BackColor.GetBrightness() < 0.2 && source.ForeColor.GetBrightness() > 0.8, "dark theme recolors the window and editors");
+        message.Select(1, 1);
+        Require(message.SelectionBackColor.ToArgb() == Color.FromArgb(255, 235, 130).ToArgb() && message.SelectionColor.ToArgb() == ParserDesigner.Theme.HighlightInk.ToArgb(),
+            "capture highlights keep dark text in the dark theme");
+        message.Select(0, 0);
+        Capture(studio, Path.Combine(output, "ui-dark.png"));
+        Require(ParserDesigner.Appearance.Load() == new ParserDesigner.AppearanceSettings(ParserDesigner.ThemeChoice.Dark), "theme choice is stored for the user");
+
+        ParserDesigner.Theme.Preview(ParserDesigner.Theme.Current with
+        {
+            UiFontSize = 12,
+            EditorFont = "Courier New",
+            EditorFontSize = 14
+        });
+        Application.DoEvents();
+        Require(studio.Font.SizeInPoints == 12 && source.Font.SizeInPoints == 14 && source.Font.Name == "Courier New" && message.Font.SizeInPoints == 15,
+            "font changes restyle the open window: interface, editors and the larger Message editor");
+        Key(source, Keys.Control | Keys.Oemplus);
+        Require(ParserDesigner.Theme.Current.EditorFontSize == 15 && source.Font.SizeInPoints == 15 && ParserDesigner.Appearance.Load().EditorFontSize == 15,
+            "Ctrl+plus in an editor enlarges every editor and saves the size");
+        Key(pattern(studio), Keys.Control | Keys.OemMinus);
+        Require(source.Font.SizeInPoints == 14, "Ctrl+minus in another editor makes all editors smaller");
+        Key(source, Keys.Control | Keys.D0);
+        Require(ParserDesigner.Theme.Current.EditorFontSize == ParserDesigner.Appearance.DefaultEditorFontSize, "Ctrl+0 resets the editor size");
+        for (int i = 0; i < 40; i++)
+            ParserDesigner.Theme.ZoomEditors(-1);
+        Require(ParserDesigner.Theme.Current.EditorFontSize == ParserDesigner.Appearance.MinEditorFontSize, "zooming out stops at the smallest size");
+        ParserDesigner.Theme.Change(new ParserDesigner.AppearanceSettings(ParserDesigner.ThemeChoice.Dark));
+
+        source.Text = "alpha beta Alpha";
+        source.Select(0, 0);
+        var finder = ParserDesigner.FindReplaceForm.Open(source, replace: true);
+        finder.Opacity = 0;
+        Field<TextBox>(finder, "find").Text = "alpha";
+        Require(finder.Find(forward: true) && source.SelectionStart == 0, "Find selects the first match");
+        Require(finder.Find(forward: true) && source.SelectionStart == 11, "Find ignores case unless Match case is on");
+        Require(finder.Find(forward: true) && source.SelectionStart == 0 && Field<Label>(finder, "status").Text == "Wrapped around.", "Find wraps around");
+        Require(finder.Find(forward: false) && source.SelectionStart == 11, "Find previous searches backwards with wrap");
+        Field<TextBox>(finder, "replacement").Text = "gamma";
+        Require(finder.ReplaceAll() == 2 && source.Text == "gamma beta gamma", "Replace all replaces every match");
+        Shortcut(source, Keys.Control | Keys.Z);
+        Require(source.Text == "alpha beta Alpha", "Replace all is one undo step");
+        Field<CheckBox>(finder, "matchCase").Checked = true;
+        Require(finder.ReplaceAll() == 1 && source.Text == "gamma beta Alpha", "Match case limits Replace all");
+        ParserDesigner.FindReplaceForm.Open(report, replace: true);
+        Require(!Field<TextBox>(finder, "replacement").Visible && finder.Text == "Find", "read-only editors offer Find only");
+        Field<CheckBox>(finder, "matchCase").Checked = false;
+        finder.Close();
+        source.Select(0, 0);
+        ParserDesigner.FindReplaceForm.FindAgain(source, forward: true);
+        Require(source.SelectionStart == 11 && source.SelectionLength == 5, "F3 repeats the last search in the editor");
+
+        string parserFile = Path.Combine(Path.GetTempPath(), "recent-check-" + Guid.NewGuid() + ".properties");
+        File.WriteAllText(parserFile, "regex=(\\w+)\ntoken.count=1\ntoken[0].name=Word\ntoken[0].type=String\n");
+        try
+        {
+            studio.GetType().GetMethod("OpenParserFile", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(studio, [parserFile]);
+            Require(RecentFiles.Get(RecentKind.Parser).FirstOrDefault() == parserFile && !Field<bool>(studio, "dirty"), "opening a parser adds it to the recent files");
+            Require(Field<FileFingerprint?>(studio, "savedFingerprint") == FileFingerprint.Read(parserFile),
+                "opening a parser records its content so Save can notice changes made by another window");
+            var saveFile = studio.GetType().GetMethod("SaveFile", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Require((bool)saveFile.Invoke(studio, [false])! && Field<FileFingerprint?>(studio, "savedFingerprint") == FileFingerprint.Read(parserFile),
+                "an unchanged file saves without asking and the fingerprint follows the save");
+            studio.GetType().GetMethod("FillRecent", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(studio, [recentMenu]);
+            Require(recentMenu.DropDownItems.OfType<ToolStripMenuItem>().Any(i => i.ToolTipText == parserFile && i.Enabled) &&
+                recentMenu.DropDownItems.OfType<ToolStripMenuItem>().Any(i => i.Text == "Clear recent files"), "File → Recent files lists the parser and Clear recent files");
+        }
+        finally { File.Delete(parserFile); }
+        studio.GetType().GetMethod("FillRecent", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(studio, [recentMenu]);
+        Require(recentMenu.DropDownItems.OfType<ToolStripMenuItem>().Any(i => i.ToolTipText == parserFile && !i.Enabled && i.Text!.EndsWith("(missing)", StringComparison.Ordinal)),
+            "a missing recent file is marked and cannot be opened");
+
+        using (var dialog = new ParserDesigner.AppearanceDialog())
+        {
+            dialog.ShowInTaskbar = false;
+            dialog.Show(studio);
+            Application.DoEvents();
+            Require(Field<ComboBox>(dialog, "theme").SelectedIndex == (int)ParserDesigner.ThemeChoice.Dark, "Fonts and theme shows the theme in use");
+            Capture(dialog, Path.Combine(output, "ui-appearance.png"));
+            Field<ComboBox>(dialog, "theme").SelectedIndex = 0;
+            Application.DoEvents();
+            Require(!ParserDesigner.Theme.IsDark && source.BackColor.ToArgb() == Color.White.ToArgb(), "choosing a theme in the dialog previews it at once");
+            dialog.Close();
+            Application.DoEvents();
+            Require(ParserDesigner.Theme.IsDark && ParserDesigner.Appearance.Load().Theme == ParserDesigner.ThemeChoice.Dark, "closing the dialog without Save restores the previous theme");
+        }
+        Require(ParserDesigner.Appearance.Parse("theme=nonsense\nuiFontSize=99\neditorFontStyle=Underline\nuiFont=Bad,Name\neditorFontSize=x") ==
+            new ParserDesigner.AppearanceSettings(UiFontSize: ParserDesigner.Appearance.MaxUiFontSize), "invalid appearance values fall back safely");
+        Require(ParserDesigner.Appearance.Parse("theme=System\nuiFont=Tahoma\nuiFontSize=9.5\nuiFontStyle=Bold\neditorFont=Lucida Console\neditorFontSize=12\neditorFontStyle=Bold, Italic") ==
+            new ParserDesigner.AppearanceSettings(ParserDesigner.ThemeChoice.System, "Tahoma", 9.5f, FontStyle.Bold, "Lucida Console", 12, FontStyle.Bold | FontStyle.Italic),
+            "appearance settings round-trip through the settings file");
+        ParserDesigner.Theme.Change(new ParserDesigner.AppearanceSettings());
+        studio.Close();
+    }
+    private static TextBox pattern(Form form) => Field<TextBox>(form, "pattern");
+
+    /// <summary>Line numbers, caret position, message file, panes, copy menus, tab headers and structured families (2.8.8).</summary>
+    private static void CheckEditorsPanesAndFamilies(string output)
+    {
+        using var studio = new ParserDesigner.MainForm();
+        studio.ShowInTaskbar = false;
+        studio.Opacity = 0;
+        studio.Show();
+        PumpUntil(() => Field<object?>(studio, "result") is not null);
+        var source = Field<TextBox>(studio, "source");
+        var message = Field<RichTextBox>(studio, "message");
+        var tabs = Field<TabControl>(studio, "tabs");
+        var grid = Field<DataGridView>(studio, "grid");
+
+        Require(ParserDesigner.Theme.DrawsTabs(tabs), "tab headers are drawn in the theme colors");
+        var gutter = Field<ParserDesigner.LineNumberGutter>(studio, "sourceGutter");
+        tabs.SelectedIndex = 0;
+        Application.DoEvents();
+        Require(gutter.Visible && gutter.Width > 10 && gutter.FirstVisibleLine == 1 && gutter.Parent == source.Parent, "Configuration .properties shows line numbers");
+        source.Text = string.Join("\r\n", Enumerable.Range(1, 12).Select(i => "key" + i + "=value"));
+        source.Select(source.GetFirstCharIndexFromLine(2) + 1, 0);
+        studio.GetType().GetMethod("ShowCaret", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(studio, [source]);
+        Require(Field<Label>(studio, "caretPosition").Text == "Ln 3, Col 2", "the status line shows the caret line and column: " + Field<Label>(studio, "caretPosition").Text);
+        Require(ParserDesigner.LineNumberGutter.CaretText(new RichTextBox { Text = "ab\ncd" }) == "Ln 1, Col 1", "Ln/Col counts from 1");
+
+        string messageFile = Path.Combine(Path.GetTempPath(), "message-check-" + Guid.NewGuid() + ".log");
+        File.WriteAllText(messageFile, "status=200 message=first\r\nstatus=500 message=second");
+        try
+        {
+            studio.GetType().GetMethod("LoadMessageFile", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(studio, [messageFile]);
+            string name = Path.GetFileName(messageFile);
+            Require(studio.MessageSourceName == name && studio.Text.EndsWith("Message: " + name, StringComparison.Ordinal) &&
+                Field<Label>(studio, "messageCaption").Text!.Contains(name, StringComparison.Ordinal) && Field<LinkLabel>(studio, "reloadMessage").Visible,
+                "the title bar and the Message caption name the loaded file, with Reload message");
+            message.AppendText(" more");
+            Require(studio.MessageSourceName == name + " (edited)" && studio.Text.Contains("(edited)", StringComparison.Ordinal), "editing Message marks the file name (edited)");
+            message.Text = message.Text[..^" more".Length];
+            Require(studio.MessageSourceName == name, "undoing the edit removes (edited)");
+            File.WriteAllText(messageFile, "status=404 message=changed");
+            Invoke(studio, "ReloadMessage");
+            Require(message.Text == "status=404 message=changed", "Reload message reads the file again");
+        }
+        finally { File.Delete(messageFile); }
+
+        Require(grid.ContextMenuStrip is { } gridMenu && gridMenu.Items.Cast<ToolStripItem>().Select(i => i.Text).SequenceEqual(["Copy row   Ctrl+C", "Copy value", "Copy all rows"]) &&
+            grid.ClipboardCopyMode == DataGridViewClipboardCopyMode.EnableWithoutHeaderText, "the capture table has Copy row, Copy value and Copy all rows");
+
+        studio.ApplyPaneLayout(new Dictionary<string, double> { ["message"] = 0.3, ["debug"] = 0.5 });
+        Require(Math.Abs(studio.PaneShares["message"] - 0.3) < 0.02 && Math.Abs(studio.PaneShares["debug"] - 0.5) < 0.03 &&
+            Math.Abs(studio.PaneShares["pattern"] - ParserDesigner.MainForm.DefaultShares["pattern"]) < 0.03, "saved splitter positions are applied, others use the defaults: " +
+            string.Join(", ", studio.PaneShares.Select(p => $"{p.Key}={p.Value:0.###}")));
+
+        string jsonParser = Path.Combine(Path.GetTempPath(), "family-check-" + Guid.NewGuid() + ".jsonparser.properties");
+        File.WriteAllText(jsonParser, "trigger.node.location=/records\ntoken.count=2\ntoken[0].name=User\ntoken[0].location=/user\ntoken[1].name=Address\ntoken[1].location=/src\nevent.sourceUserName=User\n");
+        try
+        {
+            message.Text = "{\"records\":[{\"user\":\"alice\",\"src\":\"192.0.2.7\"},{\"user\":\"bob\",\"src\":\"198.51.100.4\"}]}";
+            studio.GetType().GetMethod("OpenParserFile", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(studio, [jsonParser]);
+            Require(studio.Family == "JSON" && pattern(studio).Text == "/records" && tabs.TabPages[1].Text == "JSON tokens" &&
+                !Field<CheckBox>(studio, "ignoreCase").Enabled, "a JSON parser opens with its event location in the working field");
+            PumpUntil(() => grid.Rows.Count == 4);
+            var rows = grid.Rows.Cast<DataGridViewRow>().Select(r => (ParserCore.DebugRow)r.Tag!).ToArray();
+            Require(rows[0] is { Match: 1, Group: 1, Name: "User", Value: "alice", Success: true } && rows[3] is { Match: 2, Name: "Address", Value: "198.51.100.4" } &&
+                message.Text.Substring(rows[0].Index, rows[0].Length) == "\"alice\"", "JSON tokens appear per event with their positions in Message: " + string.Join(" | ", rows.Select(r => r.ToString())));
+            Capture(studio, Path.Combine(output, "ui-json-family.png"));
+            pattern(studio).Text = "/missing";
+            Invoke(studio, "WritePattern");
+            Require(new PropertiesDocument(source.Text).Get("trigger.node.location") == "/missing", "Write the working field updates trigger.node.location");
+            Require(source.Lines.Length >= 7, "a parser file with LF line ends shows one property per line");
+            var saveFile = studio.GetType().GetMethod("SaveFile", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Require((bool)saveFile.Invoke(studio, [false])!, "the JSON parser saves");
+            string savedText = File.ReadAllText(jsonParser);
+            Require(!savedText.Contains('\r') && savedText.Contains("trigger.node.location=/missing\n", StringComparison.Ordinal), "Save keeps the file's LF line ends");
+        }
+        finally { File.Delete(jsonParser); }
+        studio.GetType().GetField("dirty", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(studio, false);
+        studio.GetType().GetField("regexDirty", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(studio, false);
+        studio.Close();
+        Require(ParserDesigner.PaneLayout.Load().TryGetValue("message", out double saved) && Math.Abs(saved - 0.3) < 0.02, "closing the window saves the splitter positions");
+    }
+
     [STAThread]
     private static int Main()
     {
         try
         {
             ApplicationConfiguration.Initialize();
+            // Never read or overwrite the user's saved theme, fonts or recent files.
+            ParserDesigner.Appearance.SettingsPath = Path.Combine(Path.GetTempPath(), "parser-win-appearance-" + Guid.NewGuid() + ".properties");
+            RecentFiles.SettingsPath = Path.Combine(Path.GetTempPath(), "parser-win-recent-" + Guid.NewGuid() + ".properties");
+            ParserDesigner.PaneLayout.SettingsPath = Path.Combine(Path.GetTempPath(), "parser-win-layout-" + Guid.NewGuid() + ".properties");
             string root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
             string output = Path.Combine(root, "build");
             Directory.CreateDirectory(output);
@@ -177,8 +387,8 @@ internal static class Program
             main.Size = main.MinimumSize;
             Application.DoEvents();
             var mainToolbar = Descendants(main).OfType<ToolStrip>().Single(t => t.Name == "MainToolbar");
-            if (mainToolbar.Items.OfType<ToolStripDropDownButton>().Count() != 3)
-                throw new Exception("Main commands must be grouped into three menus");
+            if (!mainToolbar.Items.OfType<ToolStripDropDownButton>().Select(i => i.Text).SequenceEqual(["File", "Parser", "Testing", "View"]))
+                throw new Exception("Main commands must be grouped into the File, Parser, Testing and View menus");
             if (mainToolbar.Items.Cast<ToolStripItem>().Any(i => i.Placement != ToolStripItemPlacement.Main))
                 throw new Exception("Toolbar commands must fit at minimum width");
             foreach (var flow in Descendants(main).OfType<FlowLayoutPanel>())
@@ -439,6 +649,10 @@ internal static class Program
                 throw new Exception("Mapping editor export failed");
             mapping.Close();
             Console.WriteLine("PASS event mapping editor, constants, updates and export.");
+            CheckAppearanceAndEditorTools(output);
+            Console.WriteLine("PASS theme, fonts, editor zoom, Find/Replace and recent files.");
+            CheckEditorsPanesAndFamilies(output);
+            Console.WriteLine("PASS line numbers, Ln/Col, message file and Reload, remembered panes, copy menus, dark tabs and structured families.");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }

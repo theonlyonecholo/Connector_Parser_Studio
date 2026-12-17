@@ -22,11 +22,13 @@ internal sealed partial class MainForm
         DebugRow? row = grid.SelectedRows.Count == 0 ? null : grid.SelectedRows[0].Tag as DebugRow;
         PaintHighlights(row);
         if (row is not null)
-            status.Text = $"Match {row.Match}, group {row.Group} ({row.Name}), capture {row.Capture}, position {row.Index}, length {row.Length}.";
+            status.Text = IsRegex
+                ? $"Match {row.Match}, group {row.Group} ({row.Name}), capture {row.Capture}, position {row.Index}, length {row.Length}."
+                : $"Event {row.Match}, token {row.Group} ({row.Name}), " + (row.Success ? $"position {row.Index}, length {row.Length}." : "not found in this event.");
     }
     private void HighlightRegexGroup()
     {
-        if (result is null)
+        if (result is null || !IsRegex)
             return;
         var group = RegexGroupMap.At(groupRegions, pattern.SelectionStart);
         activeRegexGroup = group?.Number;
@@ -60,6 +62,7 @@ internal sealed partial class MainForm
         {
             message.SelectAll();
             message.SelectionBackColor = message.BackColor;
+            message.SelectionColor = message.ForeColor;
             if (result is not null && analyzedText == message.Text)
             {
                 foreach (TextSpan span in result.Matches)
@@ -67,28 +70,35 @@ internal sealed partial class MainForm
                     {
                         message.Select(span.Index, span.Length);
                         message.SelectionBackColor = Color.FromArgb(255, 235, 130);
+                        message.SelectionColor = Theme.HighlightInk;
                     }
                 // Paint broad groups first, so nested, narrower captures remain visible.
                 foreach (DebugRow row in result.Rows.Where(r => r.Group > 0 && r.Success && r.Length > 0).OrderByDescending(r => r.Length))
                 {
                     message.Select(row.Index, row.Length);
                     message.SelectionBackColor = TokenColors.For(row.Group - 1);
+                    message.SelectionColor = Theme.HighlightInk;
                 }
                 if (active is { Success: true, Length: > 0 })
                 {
                     message.Select(active.Index, active.Length);
                     message.SelectionBackColor = Color.LightSkyBlue;
+                    message.SelectionColor = Theme.HighlightInk;
                 }
                 if (activeRegexGroup is int group)
                     foreach (var row in result.Rows.Where(r => r.Group == group && r.Success && r.Length > 0))
                     {
                         message.Select(row.Index, row.Length);
                         message.SelectionBackColor = Color.LightSkyBlue;
+                        message.SelectionColor = Theme.HighlightInk;
                     }
             }
             message.Select(Math.Min(start, message.TextLength), Math.Min(length, Math.Max(0, message.TextLength - start)));
             if (length == 0)
+            {
                 message.SelectionBackColor = message.BackColor;
+                message.SelectionColor = message.ForeColor;
+            }
         }
         finally
         {

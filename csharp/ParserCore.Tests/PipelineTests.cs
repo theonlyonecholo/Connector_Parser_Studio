@@ -223,6 +223,20 @@ public static partial class CoreSuite
             Check(EventExpressions.Convert("1970/01/01 00:00:02", "TimeStamp", "yyyy/MM/dd HH:mm:ss") == "2000");
             Check(EventExpressions.Convert("Thu Jan  1 00:00:03 1970", "TimeStamp", "EEE MMM dd HH:mm:ss yyyy") == "3000");
             Check(EventExpressions.Convert("1970-01-01T00:00:04.000z", "TimeStamp", "yyyy-MM-dd'T'HH:mm:ss.SSSXXX") == "4000");
+            // CEF Appendix A date formats.
+            Check(EventExpressions.Convert("Jan 01 1970 00:00:06", "TimeStamp", "MMM dd yyyy HH:mm:ss") == "6000");
+            Check(EventExpressions.Convert("Jan  1 1970 00:00:06.250", "TimeStamp", "MMM dd yyyy HH:mm:ss.SSS") == "6250");
+            Check(EventExpressions.Convert("Jan 01 1970 01:00:07 GMT+01:00", "TimeStamp", "MMM dd yyyy HH:mm:ss zzz") == "7000");
+            Check(EventExpressions.Convert("Dec 31 1969 16:00:08.500 PST", "TimeStamp", "MMM dd yyyy HH:mm:ss.SSS zzz") == "8500");
+            Check(EventExpressions.Convert("Jan 01 1970 00:00:09 UTC", "TimeStamp", "MMM dd yyyy HH:mm:ss zzz",
+                TimeZoneInfo.CreateCustomTimeZone("plus5", TimeSpan.FromHours(5), "plus5", "plus5")) == "9000");
+            int year = DateTime.UtcNow.Year;
+            long startOfYear = new DateTimeOffset(year, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+            Check(EventExpressions.Convert("Jan 01 00:00:01.500", "TimeStamp", "MMM dd HH:mm:ss.SSS") == (startOfYear + 1500).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Check(EventExpressions.Convert("Jan  1 00:00:02 UTC", "TimeStamp", "MMM dd HH:mm:ss zzz") == (startOfYear + 2000).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Check(EventExpressions.Convert("Jan 1 02:00:03.000 +0200", "TimeStamp", "MMM dd HH:mm:ss.SSS zzz") == (startOfYear + 3000).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Throws<FormatException>(() => EventExpressions.Convert("Jan 01 1970 00:00:06 Mars/Olympus", "TimeStamp", "MMM dd yyyy HH:mm:ss zzz"));
+            Throws<FormatException>(() => EventExpressions.Convert("1970-01-01 00:00:06", "TimeStamp", "MMM dd yyyy HH:mm:ss"));
             Check(EventExpressions.Evaluate("__parseMultipleTimeStamp(\"1970-01-01 00:00:05\",\"unsupported\",\"yyyy-MM-dd HH:mm:ss\")", empty) == "5000");
         });
         Test("EventPipelineSession: reusable snapshot, quoted format commas and strict additionaldata", () =>

@@ -337,6 +337,7 @@ internal sealed class SubmessageDialog : Form
         {
             sample.SelectAll();
             sample.SelectionBackColor = sample.BackColor;
+            sample.SelectionColor = sample.ForeColor;
         });
     }
     private async Task HighlightGroupAsync()
@@ -380,6 +381,7 @@ internal sealed class SubmessageDialog : Form
                 {
                     sample.Select(capture.Index, capture.Length);
                     sample.SelectionBackColor = Color.LightSkyBlue;
+                    sample.SelectionColor = Theme.HighlightInk;
                 }
             });
             result.Text = $"{evaluated.Route} — group {group.Number} ({group.Name})\r\n" +

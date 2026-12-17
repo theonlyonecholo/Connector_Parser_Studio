@@ -170,11 +170,19 @@ public sealed class PropertiesDocument
         return b.ToString();
     }
 
-    /// <summary>Encodes a decoded property value for ASCII-safe output.</summary>
-    public static string Escape(string value)
+    /// <summary>Encodes a decoded property key or value for ASCII-safe output.</summary>
+    /// <remarks>
+    /// Keys escape every separator and comment character. Values escape only what the
+    /// .properties format needs there (backslash, control characters, non-ASCII and a
+    /// leading space), so `event.name=__stringConstant("a: b")` stays as written, as in
+    /// hand-written connector parsers, instead of becoming `event.name\=...\:\ b`.
+    /// </remarks>
+    public static string Escape(string value, bool key = false)
     {
         var b = new StringBuilder();
-        foreach (char c in value)
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
             b.Append(c switch
             {
                 '\\' => @"\\",
@@ -182,10 +190,12 @@ public sealed class PropertiesDocument
                 '\r' => @"\r",
                 '\t' => @"\t",
                 '\f' => @"\f",
-                ' ' or '=' or ':' or '#' or '!' => "\\" + c,
+                ' ' when key || i == 0 => @"\ ",
+                '=' or ':' or '#' or '!' when key => "\\" + c,
                 < ' ' or > '~' => "\\u" + ((int)c).ToString("X4", CultureInfo.InvariantCulture),
                 _ => c.ToString()
             });
+        }
         return b.ToString();
     }
 
@@ -203,7 +213,7 @@ public sealed class PropertiesDocument
             RemoveWhere(k => k == key);
             return;
         }
-        string line = Escape(key) + "=" + Escape(value) + newline;
+        string line = Escape(key, key: true) + "=" + Escape(value) + newline;
         int first = entries.FindIndex(e => e.Key == key);
         if (first >= 0)
         {
@@ -356,7 +366,7 @@ public sealed class PropertiesDocument
             if (e.Raw.All(c => c <= 127))
                 b.Append(e.Raw);
             else if (e.Key is not null)
-                b.Append(Escape(e.Key)).Append('=').Append(Escape(e.Value!)).Append(newline);
+                b.Append(Escape(e.Key, key: true)).Append('=').Append(Escape(e.Value!)).Append(newline);
             else
                 foreach (char c in e.Raw)
                     b.Append(c <= 127 ? c.ToString() : "\\u" + ((int)c).ToString("X4", CultureInfo.InvariantCulture));

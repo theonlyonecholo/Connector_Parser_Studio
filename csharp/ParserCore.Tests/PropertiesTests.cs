@@ -50,6 +50,16 @@ public static partial class CoreSuite
             Throws<FormatException>(() => new PropertiesDocument(@"bad=\u00"));
             string value = " č 😀\n\\ :#!=";
             Check(PropertiesDocument.Decode(PropertiesDocument.Escape(value)) == value);
+            Check(PropertiesDocument.Decode(PropertiesDocument.Escape(value, key: true)) == value);
+        });
+        Test("Properties: values keep = : # ! and inner spaces unescaped, keys escape them", () =>
+        {
+            Check(PropertiesDocument.Escape("event.name=__stringConstant(\"a: b #1!\")") == "event.name=__stringConstant(\"a: b #1!\")");
+            Check(PropertiesDocument.Escape(" lead") == @"\ lead");
+            Check(PropertiesDocument.Escape("a b=c:d", key: true) == @"a\ b\=c\:d");
+            var d = new PropertiesDocument("x=1\n");
+            d.Set("y", "k=v: w");
+            Check(d.Source.Contains("y=k=v: w") && new PropertiesDocument(d.Source).Get("y") == "k=v: w");
         });
         Test("Properties: set removes continued duplicate and preserves other raw blocks", () =>
         {

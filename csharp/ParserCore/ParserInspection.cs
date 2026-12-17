@@ -6,7 +6,23 @@ public sealed record ParserInspection(string Family, bool Supported, IReadOnlyLi
 {
     public static ParserInspection Inspect(string source, string? fileName = null)
     {
-        return Inspect(new PropertiesDocument(source), fileName);
+        var written = new PropertiesDocument(source);
+        string expanded = WithIncludes(source, fileName);
+        return ReferenceEquals(expanded, source) ? Inspect(written, fileName) : Inspect(new PropertiesDocument(expanded), fileName, written);
+    }
+
+    /// <summary>
+    /// Expands <c>_include_</c> lines from the folder of <paramref name="fileName"/>, so
+    /// a parser that takes its regex or tokens from an included file, such as an NT event log subparser, is
+    /// inspected as the connector reads it. Without a rooted file name, or when an include cannot be read, the
+    /// source is inspected as written.
+    /// </summary>
+    public static string WithIncludes(string source, string? fileName)
+    {
+        if (string.IsNullOrEmpty(fileName) || !Path.IsPathFullyQualified(fileName) || !PropertiesIncludes.HasIncludes(source))
+            return source;
+        string? folder = Path.GetDirectoryName(fileName);
+        return string.IsNullOrEmpty(folder) ? source : PropertiesIncludes.Expand(source, folder, []);
     }
 
     /// <summary>
@@ -51,7 +67,9 @@ public sealed record ParserInspection(string Family, bool Supported, IReadOnlyLi
         return text.Length >= 2 && text[0] == '<' && (char.IsLetter(text[1]) || text[1] is '?' or '!' or '_');
     }
 
-    internal static ParserInspection Inspect(PropertiesDocument doc, string? fileName = null)
+    /// <param name="written">The document as written, when <paramref name="doc"/> has its includes expanded:
+    /// duplicate keys are reported from it, because a parser overriding an included value is intended.</param>
+    internal static ParserInspection Inspect(PropertiesDocument doc, string? fileName = null, PropertiesDocument? written = null)
     {
         string name = string.IsNullOrWhiteSpace(fileName) ? "" : Path.GetFileName(fileName).ToLowerInvariant();
         bool regexFile = name.EndsWith(".sdkrfilereader.properties", StringComparison.Ordinal);
@@ -66,13 +84,17 @@ public sealed record ParserInspection(string Family, bool Supported, IReadOnlyLi
         bool dbFile = name.EndsWith(".sdkdatabase.properties", StringComparison.Ordinal) ||
             name.EndsWith(".sdkibdatabase.properties", StringComparison.Ordinal) ||
             name.EndsWith(".sdktbdatabase.properties", StringComparison.Ordinal);
-        bool explicitFile = regexFile || jsonFile || xmlFile || xqueryFile || kvFile || delimitedFile || dbFile;
+        bool snmpFile = name.EndsWith(".snmptrap.properties", StringComparison.Ordinal) ||
+            name.EndsWith(".sdksnmptrap.properties", StringComparison.Ordinal);
+        bool explicitFile = regexFile || jsonFile || xmlFile || xqueryFile || kvFile || delimitedFile || dbFile || snmpFile;
 
         bool hasRegex = doc.Values.ContainsKey("regex");
         bool hasKvKeys = doc.Values.ContainsKey("key.delimiter") || doc.Values.ContainsKey("key.value.delimiter");
         bool hasXmlKeys = doc.Values.Keys.Any(k => k.StartsWith("namespace[", StringComparison.Ordinal)) ||
             doc.Values.ContainsKey(XmlParserEvaluator.UniqueElementPathKey);
         bool hasDbKeys = doc.Values.ContainsKey("query");
+        bool hasSnmpKeys = doc.Values.ContainsKey(SnmpTrapParserEvaluator.TrapTypesKey) ||
+            doc.Values.Keys.Any(k => k.StartsWith("token[", StringComparison.Ordinal) && k.EndsWith("].oid", StringComparison.Ordinal));
         bool hasDelimitedKeys = doc.Values.ContainsKey("delimiter") || doc.Values.ContainsKey("delimited.delimiter");
         var locationValues = doc.Values
             .Where(kv => kv.Key == "trigger.node.location" ||
@@ -98,17 +120,16 @@ public sealed record ParserInspection(string Family, bool Supported, IReadOnlyLi
         bool nameSuggestsXml = !explicitFile && !nameSuggestsXQuery && name.Contains("xml", StringComparison.Ordinal);
         bool nameSuggestsDb = !explicitFile && name.Contains("database", StringComparison.Ordinal);
 
-        bool isXQuery = xqueryFile || nameSuggestsXQuery;
+        // XQuery parsers (*.xqueryparser.properties, trigger.node.expression) are previewed by the XML evaluator.
+        bool isXQuery = xqueryFile || nameSuggestsXQuery || XmlParserEvaluator.IsXQuery(doc);
         bool isKv = kvFile || hasKvKeys || nameSuggestsKv;
-        bool isXml = !isXQuery && (xmlFile || hasXmlKeys || nameSuggestsXml || (!jsonFile && !isKv && !delimitedFile && !hasDelimitedKeys && !dbFile && !hasDbKeys && hasXPathSyntax));
+        bool isXml = isXQuery || (xmlFile || hasXmlKeys || nameSuggestsXml || (!jsonFile && !isKv && !delimitedFile && !hasDelimitedKeys && !dbFile && !hasDbKeys && hasXPathSyntax));
         bool isDb = dbFile || hasDbKeys || nameSuggestsDb;
         bool isDelimited = delimitedFile || hasDelimitedKeys;
         bool isJson = !isXQuery && (jsonFile || nameSuggestsJson ||
             (hasJsonPathLocation && !isXml && !isKv && !isDelimited && !isDb));
 
         var families = new List<string>();
-        if (isXQuery)
-            families.Add("XQuery");
         if (isKv)
             families.Add("Key-value");
         if (isJson)
@@ -119,16 +140,18 @@ public sealed record ParserInspection(string Family, bool Supported, IReadOnlyLi
             families.Add("Database");
         if (isDelimited)
             families.Add("Delimited");
+        if (snmpFile || hasSnmpKeys)
+            families.Add("SNMP");
         if (hasRegex)
             families.Add("Regex");
 
         string family = families.Count == 0 ? "Unknown" : string.Join(" / ", families.Distinct());
         bool supported = families.Count == 1 &&
-            families[0] is "Regex" or "JSON" or "Delimited" or "Key-value" or "XML" or "Database";
+            families[0] is "Regex" or "JSON" or "Delimited" or "Key-value" or "XML" or "Database" or "SNMP";
         var diagnostics = new List<string>();
         if (!supported)
-            diagnostics.Add($"Parser family: {family}. Event evaluation requires a single supported parser family (Regex, JSON, Delimited, Key-value, XML, or Database); configuration inspection remains available.");
-        foreach (var group in doc.Declarations().GroupBy(p => p.Key).Where(g => g.Count() > 1))
+            diagnostics.Add($"Parser family: {family}. Event evaluation requires a single supported parser family (Regex, JSON, Delimited, Key-value, XML, Database, or SNMP); configuration inspection remains available.");
+        foreach (var group in (written ?? doc).Declarations().GroupBy(p => p.Key).Where(g => g.Count() > 1))
             diagnostics.Add($"Duplicate key '{group.Key}': lines {string.Join(", ", group.Select(p => p.Line))}. Effective value from line {group.Last().Line}: {group.Last().Value}\nFix: keep the intended declaration and remove or comment out the others.");
         return new(family, supported, diagnostics);
     }

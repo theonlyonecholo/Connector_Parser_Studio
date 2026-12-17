@@ -18,10 +18,12 @@ internal static class Program
 
 internal sealed class TestApp : DesignerApp
 {
-    // Never read or overwrite the user's saved theme and density.
+    // Never read or overwrite the user's saved theme, fonts, recent files or pane layout.
     public override void Initialize()
     {
         Appearance.SettingsPath = Path.Combine(Path.GetTempPath(), "parser-appearance-" + Guid.NewGuid() + ".properties");
+        RecentFiles.SettingsPath = Path.Combine(Path.GetTempPath(), "parser-recent-" + Guid.NewGuid() + ".properties");
+        PaneLayout.SettingsPath = Path.Combine(Path.GetTempPath(), "parser-layout-" + Guid.NewGuid() + ".properties");
         base.Initialize();
     }
     public override void OnFrameworkInitializationCompleted()
@@ -158,6 +160,42 @@ internal static class Checks
         Click(main, "Next element");
         Check(painter.Spans.Any(s => s.Selected && s.Index == 0 && s.Length == 1), "regex element stepping highlights a literal outside capture groups");
         Field<TabControl>(main, "tabs").SelectedIndex = 0;
+        var mainCaptures = Field<ListBox>(main, "captures");
+        int insideCapture = main.Message.Text.IndexOf("Resource", StringComparison.Ordinal) + 3;
+        main.Message.CaretOffset = insideCapture;
+        await Until(() => mainCaptures.SelectedItem?.ToString()?.Contains("group 2", StringComparison.Ordinal) == true);
+        Check(main.Message.CaretOffset == insideCapture && main.Message.SelectionLength == 0 && painter.Spans.Any(s => s.Selected && s.Index == insideCapture - 3),
+            "Message caret selects the regex capture containing it and leaves the caret in place");
+        main.Message.CaretOffset = 0;
+        await Until(() => mainCaptures.SelectedItem?.ToString()?.Contains("group 0", StringComparison.Ordinal) == true);
+        Check(main.Message.CaretOffset == 0, "Message caret outside token groups selects the entire match");
+        Check(Field<TextBlock>(main, "status").Text!.StartsWith("Message → group 0 (Entire match) · ", StringComparison.Ordinal) &&
+            !Field<TextBlock>(main, "status").Text!.Contains('⚠'), "the entire match shows a plain length, never the String limit flag");
+        main.Message.CaretOffset = insideCapture;
+        await Until(() => mainCaptures.SelectedItem?.ToString()?.Contains("group 2", StringComparison.Ordinal) == true);
+        Check(mainCaptures.SelectedItem!.ToString()!.Contains("group 2", StringComparison.Ordinal) && main.Message.CaretOffset == insideCapture,
+            "a smaller capture inside the selected entire match is still selected by the caret");
+        int rowBeforeElement = mainCaptures.SelectedIndex;
+        Click(main, "Next element");
+        await Task.Delay(150);
+        Check(mainCaptures.SelectedIndex == rowBeforeElement && Field<TextBlock>(main, "status").Text!.StartsWith("Element", StringComparison.Ordinal),
+            "element stepping keeps its highlight and status; its caret move does not select a capture row");
+        Field<TabControl>(main, "tabs").SelectedIndex = 0;
+        (string Pattern, string Message) beforeGroups = (main.Pattern.Text, main.Message.Text);
+        main.Pattern.Text = @"status=(x?)(\d+) message=(.*)";
+        main.Message.Text = "status=404 message=" + new string('m', 4001);
+        await main.AnalyzeAsync();
+        var emptyRow = mainCaptures.Items.Cast<object>().First(i => i.ToString()!.Contains("group 1", StringComparison.Ordinal));
+        mainCaptures.SelectedItem = emptyRow;
+        await Task.Delay(150);
+        Check(mainCaptures.SelectedItem == emptyRow, "selecting an empty capture keeps that row selected");
+        Check(!Field<TextBlock>(main, "status").Text!.Contains("over 4,000", StringComparison.Ordinal) &&
+            mainCaptures.Items.Cast<object>().Any(i => i.ToString() is { } row && row.Contains("group 3 () · ", StringComparison.Ordinal) &&
+                row.Contains("@19 +4001 · 4,001 chars · mmm", StringComparison.Ordinal)),
+            "a regex group beyond token.count shows its length but is not checked against the String limit");
+        main.Pattern.Text = beforeGroups.Pattern;
+        main.Message.Text = beforeGroups.Message;
+        await main.AnalyzeAsync();
         var groups = Controls<StackPanel>(main).Select(b => Avalonia.Automation.AutomationProperties.GetName(b)).Where(n => n is "File" or "Parser" or "Testing").ToArray();
         Check(groups.SequenceEqual(["File", "Parser", "Testing"]), "main commands are grouped as File, Parser and Testing");
         var parserGroup = Controls<StackPanel>(main).Single(b => Avalonia.Automation.AutomationProperties.GetName(b) == "Parser");
@@ -166,25 +204,84 @@ internal static class Checks
             "grouped commands remain individual buttons");
         await Capture(main, "main");
         Check(Appearance.Current == new AppearanceSettings() && Application.Current!.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light,
-            "default appearance is light and comfortable");
-        double comfortableHeight = Controls<Button>(main).First(b => b.Content?.ToString() == "Save").Bounds.Height;
+            "default appearance is light with default fonts");
+        Check(!Controls<ComboBox>(main).Any(c => c.ItemsSource is string[] items && items.Contains("Compact")), "the density selector is gone");
+        double defaultHeight = Controls<Button>(main).First(b => b.Content?.ToString() == "Save").Bounds.Height;
         Field<ComboBox>(main, "themeChoice").SelectedIndex = 1;
-        Field<ComboBox>(main, "densityChoice").SelectedIndex = 1;
         await Task.Delay(200);
-        Check(Application.Current!.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark && Appearance.Current.Density == DensityChoice.Compact,
-            "theme and density switch live");
+        Check(Application.Current!.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark, "theme switches live");
+        var fonts = new FontsDialog();
+        fonts.Show(main);
+        Check(Controls<ComboBox>(fonts).Count() == 2 && Controls<NumericUpDown>(fonts).Count() == 2, "Fonts dialog offers interface and editor font and size");
+        Check(FontsDialog.InstalledFamilies().Length > 0, "installed or bundled font families are listed");
+        var editorFontBox = Controls<ComboBox>(fonts).Last();
+        var monospacedOnly = Controls<CheckBox>(fonts).Single(c => c.Content?.ToString() == "Monospaced only");
+        Check(monospacedOnly.IsChecked == false && editorFontBox.ItemCount == Controls<ComboBox>(fonts).First().ItemCount,
+            "Monospaced only is off when the dialog opens, so the editor list shows every font");
+        int allFonts = editorFontBox.ItemCount;
+        monospacedOnly.IsChecked = true;
+        await Task.Delay(100);
+        Check(editorFontBox.ItemCount < allFonts && Equals(editorFontBox.SelectedItem, FontsDialog.DefaultChoice),
+            "Monospaced only narrows the editor font list without changing the selection");
+        Check(FontsDialog.IsMonospaced("Cascadia Mono") && !FontsDialog.IsMonospaced(OperatingSystem.IsWindows() ? "Segoe UI" : "Selawik") &&
+            !FontsDialog.IsMonospaced("No Such Font 12345"), "monospaced fonts are recognized; proportional and missing fonts are not");
+        await Capture(fonts, "fonts");
+        Controls<NumericUpDown>(fonts).First().Value = 11;
+        Controls<NumericUpDown>(fonts).Last().Value = 12;
+        await Task.Delay(200);
+        Check(Appearance.Current.UiFontSize == 11 && main.Source.FontSize == 12, "font sizes apply live while the dialog is open");
+        Check(Controls<Button>(main).First(b => b.Content?.ToString() == "Save").Bounds.Height < defaultHeight, "a smaller interface font gives shorter commands");
+        fonts.Close();
+        await Task.Delay(200);
+        Check(Appearance.Current == new AppearanceSettings(ThemeChoice.Dark) && main.Source.FontSize == Appearance.DefaultEditorFontSize,
+            "closing the Fonts dialog without Save restores the previous fonts");
+        Check(Appearance.Change(Application.Current!, Appearance.Current with { UiFontSize = 12, EditorFont = "Cascadia Mono" }) is null &&
+            Appearance.Load(Appearance.SettingsPath) == new AppearanceSettings(ThemeChoice.Dark, UiFontSize: 12, EditorFont: "Cascadia Mono"),
+            "saved fonts are stored for the user");
+        Appearance.Change(Application.Current!, new AppearanceSettings(ThemeChoice.Dark));
+        await Task.Delay(200);
+        Check(Ui.ZoomStep(Avalonia.Input.Key.OemPlus) == 1 && Ui.ZoomStep(Avalonia.Input.Key.Subtract) == -1 && Ui.ZoomStep(Avalonia.Input.Key.D0) == 0 &&
+            Ui.ZoomStep(Avalonia.Input.Key.A) is null, "zoom keys are Ctrl+plus, Ctrl+minus and Ctrl+0");
+        void ZoomKey(Avalonia.Input.Key key) => main.Message.RaiseEvent(new Avalonia.Input.KeyEventArgs
+        {
+            RoutedEvent = Avalonia.Input.InputElement.KeyDownEvent,
+            Key = key,
+            KeyModifiers = Avalonia.Input.KeyModifiers.Control
+        });
+        ZoomKey(Avalonia.Input.Key.OemPlus);
+        ZoomKey(Avalonia.Input.Key.OemPlus);
+        await Task.Delay(100);
+        Check(main.Source.FontSize == Appearance.DefaultEditorFontSize + 2 && Appearance.Load(Appearance.SettingsPath).EditorFontSize == Appearance.DefaultEditorFontSize + 2,
+            "Ctrl+plus in Message enlarges every editor and saves the size");
+        ZoomKey(Avalonia.Input.Key.OemMinus);
+        await Task.Delay(100);
+        Check(main.Pattern.FontSize == Appearance.DefaultEditorFontSize + 1, "Ctrl+minus makes the editors smaller");
+        ZoomKey(Avalonia.Input.Key.D0);
+        await Task.Delay(100);
+        Check(Appearance.Current == new AppearanceSettings(ThemeChoice.Dark) && main.Message.FontSize == Appearance.DefaultEditorFontSize, "Ctrl+0 resets the editor size");
+        for (int i = 0; i < 40; i++)
+            Appearance.ZoomEditors(Application.Current!, -1);
+        Check(Appearance.Current.EditorFontSize == Appearance.MinEditorFontSize, "zooming out stops at the smallest editor size");
+        Appearance.ZoomEditors(Application.Current!, 0);
+        var menuHeaders = main.Message.ContextMenu!.ItemsSource!.Cast<object>().OfType<MenuItem>().Select(m => m.Header?.ToString()).ToArray();
+        Check(new[] { "Zoom in", "Zoom out", "Reset zoom" }.All(h => menuHeaders.Any(m => m?.StartsWith(h, StringComparison.Ordinal) == true)),
+            "the editor menu offers Zoom in, Zoom out and Reset zoom");
+        var sameDocument = new AvaloniaEdit.Document.TextDocument(new string('x', 40000) + "end");
+        Check(MainWindow.DocumentEquals(sameDocument, new string('x', 40000) + "end") && !MainWindow.DocumentEquals(sameDocument, new string('x', 40000) + "enD") &&
+            !MainWindow.DocumentEquals(sameDocument, "short"), "Message-versus-file comparison works across chunks and stops at a difference");
         Check(main.Background is Avalonia.Media.ISolidColorBrush { Color.R: < 60 } && main.Source.Background is Avalonia.Media.ISolidColorBrush { Color.R: < 60 },
             "dark theme recolors the window and editors");
-        Check(Controls<Button>(main).First(b => b.Content?.ToString() == "Save").Bounds.Height < comfortableHeight, "compact density reduces command height");
-        Check(Appearance.Load(Appearance.SettingsPath) == new AppearanceSettings(ThemeChoice.Dark, DensityChoice.Compact), "appearance choice is saved for the user");
-        await SaveScreenshot(main, "main-dark-compact");
+        Check(Appearance.Load(Appearance.SettingsPath) == new AppearanceSettings(ThemeChoice.Dark), "theme choice is saved for the user");
+        await SaveScreenshot(main, "main-dark");
         Field<ComboBox>(main, "themeChoice").SelectedIndex = 0;
-        Field<ComboBox>(main, "densityChoice").SelectedIndex = 0;
         await Task.Delay(200);
         Check(Application.Current!.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light &&
-            Math.Abs(Controls<Button>(main).First(b => b.Content?.ToString() == "Save").Bounds.Height - comfortableHeight) < 0.5,
-            "appearance switches back to light and comfortable");
-        Check(Appearance.Parse("theme=nonsense\ndensity=COMPACT") == new AppearanceSettings(ThemeChoice.Light, DensityChoice.Compact), "unknown appearance values fall back safely");
+            Math.Abs(Controls<Button>(main).First(b => b.Content?.ToString() == "Save").Bounds.Height - defaultHeight) < 0.5,
+            "appearance switches back to light with default command height");
+        Check(Appearance.Parse("theme=nonsense\ndensity=COMPACT\nuiFontSize=99\neditorFontSize=abc\nuiFont=Bad#Name") == new AppearanceSettings(UiFontSize: Appearance.MaxUiFontSize),
+            "unknown or out-of-range appearance values fall back safely; the old density key is ignored");
+        Check(Appearance.Parse("theme=Dark\nuiFont=DejaVu Sans\nuiFontSize=12.5\neditorFont=Cascadia Mono\neditorFontSize=13") ==
+            new AppearanceSettings(ThemeChoice.Dark, "DejaVu Sans", 12.5, "Cascadia Mono", 13), "font choices round-trip through the settings file");
         main.Width = main.MinWidth;
         main.Height = main.MinHeight;
         await Capture(main, "main-compact");
@@ -260,6 +357,18 @@ internal static class Checks
         search.Text = "not-found-123";
         await Until(() => Controls<ListBox>(help).Single().ItemCount == 0);
         Check(Controls<TextEditor>(help).Single().Text.StartsWith("No topics", StringComparison.Ordinal), "empty help search explains the result");
+        search.Text = "fc-cache";
+        await Until(() => Controls<ListBox>(help).Single().ItemCount == 1);
+        var helpBody = Controls<TextEditor>(help).Single();
+        var headingLines = helpBody.TextArea.TextView.LineTransformers.OfType<HelpDialog.HeadingColorizer>().Single().HeadingLines;
+        int fontsLine = helpBody.Text.ReplaceLineEndings("\n").Split('\n').ToList().IndexOf("More fonts on Linux and WSL") + 1;
+        Check(fontsLine > 0 && helpBody.Text.StartsWith("Appearance:", StringComparison.Ordinal) && headingLines.Contains(fontsLine) && !headingLines.Contains(fontsLine + 1),
+            "help draws section headings in bold, and only the headings");
+        Check(ParserDesigner.HelpTopics.All.All(t =>
+            {
+                string[] lines = t.Text.ReplaceLineEndings("\n").Split('\n');
+                return Enumerable.Range(0, lines.Length).Any(i => ParserDesigner.HelpTopics.IsHeading(lines, i)) && lines.All(l => l.Length <= 500);
+            }), "every help topic has section headings and no paragraph line over 500 characters");
         await Capture(help, "help");
         help.Close();
         await helpTask;
@@ -442,6 +551,8 @@ internal static class Checks
         Check(Field<ComboBox>(sub, "body").Items.Cast<string>().Contains("Body") &&
             Field<ComboBox>(sub, "idToken").Items.Cast<string>().Contains("MessageID"), "token dropdowns list declared main tokens");
         Check(Field<TextEditor>(sub, "result").Text.Contains("submessage[0].pattern[0]", StringComparison.Ordinal), "submessage test reports selected route");
+        Check(sub.SidebarBadges.Contains("submessage[0] ✓ route") && sub.SidebarBadges.Contains("submessage[0].pattern[0] ✓ won"),
+            "the submessage sidebar marks the winning definition and pattern: " + string.Join(", ", sub.SidebarBadges));
         Check(Field<TextEditor>(sub, "idPreview").Text == "LOGIN", "submessage ID preview shows the extracted routing value");
         await ClickEditorAsync(Field<TextEditor>(sub, "sample"));
         await ClickEditorAsync(Field<TextEditor>(sub, "idPreview"));
@@ -729,6 +840,9 @@ internal static class Checks
         var pipeline = new EventPreviewDialog(pipelineSource, "user=alice action=allow port=80", pipelineRoot);
         var pipelineTask = pipeline.ShowDialog(main);
         await Until(() => Field<TextBlock>(pipeline, "status").Text!.Contains("SUPPORTED STAGES EVALUATED"));
+        var historyList = Field<ListBox>(pipeline, "fieldList");
+        historyList.SelectedItem = pipeline.VisibleRows.First(r => r.Field == "event.name");
+        Check(pipeline.HistoryText.StartsWith("History of event.name\n1. ", StringComparison.Ordinal), "selecting a field shows its before/after history: " + pipeline.HistoryText);
         Check(Field<TextEditor>(pipeline, "output").Text.Contains("HTTP traffic") &&
             Field<TextEditor>(pipeline, "output").Text.Contains("overwrite disabled"), "event preview shows resolved fields and overwrite history");
         await Capture(pipeline, "event-preview");
@@ -748,6 +862,56 @@ internal static class Checks
         string jsonDir = Path.Combine(AppContext.BaseDirectory, "examples", "json");
         string cloudSource = PropertiesDocument.Load(Path.Combine(jsonDir, "cloud-audit.jsonparser.properties")).Source;
         string cloudSample = File.ReadLines(Path.Combine(jsonDir, "cloud-audit.jsonl")).First();
+        (string Source, string Pattern, string Message) beforeJson = (main.Source.Text, main.Pattern.Text, main.Message.Text);
+        main.Source.Text = cloudSource;
+        main.Pattern.Text = "/";
+        main.Message.Text = cloudSample;
+        await main.AnalyzeAsync();
+        var jsonCaptures = Field<ListBox>(main, "captures");
+        await Until(() => jsonCaptures.ItemCount == 6);
+        int insideActor = cloudSample.IndexOf("alice", StringComparison.Ordinal) + 2;
+        main.Message.CaretOffset = insideActor;
+        await Until(() => jsonCaptures.SelectedItem?.ToString()?.StartsWith("Token[2] · Actor", StringComparison.Ordinal) == true);
+        Check(main.Message.CaretOffset == insideActor && main.Message.SelectionLength == 0 && painter.Spans.Any(s => s.Selected && s.Index <= insideActor && insideActor < s.Index + s.Length),
+            "Message caret on a JSON value selects its token row and highlights it");
+        Check(Field<TextBlock>(main, "status").Text!.StartsWith("Message → token[2] Actor", StringComparison.Ordinal), "status names the token under the Message caret");
+        main.Message.CaretOffset = cloudSample.IndexOf("tenant", StringComparison.Ordinal);
+        await Until(() => jsonCaptures.SelectedIndex == -1);
+        Check(!painter.Spans.Any(s => s.Selected), "Message caret outside every token clears the token selection");
+        jsonCaptures.SelectedIndex = 3;
+        Check(jsonCaptures.SelectedIndex == 3 && main.Message.SelectedText.Contains("192.0.2.10", StringComparison.Ordinal), "token row selection still selects its value in Message");
+        await Task.Delay(100);
+        Check(jsonCaptures.SelectedIndex == 3, "selecting a token row is not overridden by the caret it moves");
+        Check(jsonCaptures.Items.Cast<object>().Any(i => i.ToString()!.StartsWith("Token[2] · Actor (/actor/user) · 5 chars · alice", StringComparison.Ordinal)),
+            "token rows show the character count of their value");
+        main.Message.Text = cloudSample.Replace("\"alice\"", "\"" + new string('a', 4001) + "\"", StringComparison.Ordinal);
+        await main.AnalyzeAsync();
+        await Until(() => jsonCaptures.ItemCount == 6);
+        Check(jsonCaptures.Items.Cast<object>().Any(i => i.ToString()!.StartsWith("Token[2] · Actor (/actor/user) · ⚠ 4,001 chars > 4,000 limit", StringComparison.Ordinal)),
+            "a String token over 4,000 characters is flagged in its row");
+        Check(Field<TextBlock>(main, "status").Text!.Contains("1 String token value over 4,000 characters", StringComparison.Ordinal) &&
+            Field<TextEditor>(main, "report").Text.Contains("Warning: Actor: 4,001 characters exceed the 4,000-character String limit", StringComparison.Ordinal),
+            "status line and Diagnostics report the oversized String token");
+        var statusLine = Field<TextBlock>(main, "status");
+        bool IsWarningTone() => statusLine.Foreground is Avalonia.Media.ISolidColorBrush { Color: var c } && c == Avalonia.Media.Color.Parse("#8a4b00");
+        string longSample = main.Message.Text;
+        main.Message.CaretOffset = longSample.IndexOf("login", StringComparison.Ordinal) + 1;
+        await Until(() => statusLine.Text!.StartsWith("Message → token[1] Action", StringComparison.Ordinal));
+        Check(IsWarningTone(), "token status keeps the warning tone while the event has an oversized String token");
+        main.Message.CaretOffset = longSample.IndexOf("tenant", StringComparison.Ordinal);
+        await Until(() => jsonCaptures.SelectedIndex == -1);
+        Check(statusLine.Text!.Contains("1 String token value over 4,000 characters", StringComparison.Ordinal) && IsWarningTone(),
+            "leaving every token value restores the analysis status and its warning");
+        main.Message.Text = cloudSample.Replace("\"alice\"", "\"" + new string('a', 4000) + "\"", StringComparison.Ordinal);
+        await main.AnalyzeAsync();
+        await Until(() => jsonCaptures.ItemCount == 6);
+        Check(!Field<TextBlock>(main, "status").Text!.Contains("over 4,000", StringComparison.Ordinal) &&
+            jsonCaptures.Items.Cast<object>().Any(i => i.ToString()!.Contains("Actor (/actor/user) · 4,000 chars ·", StringComparison.Ordinal)),
+            "exactly 4,000 characters is within the limit");
+        main.Source.Text = beforeJson.Source;
+        main.Pattern.Text = beforeJson.Pattern;
+        main.Message.Text = beforeJson.Message;
+        await main.AnalyzeAsync();
         var jsonTokens = new JsonTokensDialog(cloudSource, cloudSample);
         var jsonTokensTask = jsonTokens.ShowDialog<string?>(main);
         await Until(() => Controls<TextBlock>(jsonTokens).Any(t => t.Text == "alice"));
@@ -771,6 +935,21 @@ internal static class Checks
             ToolTip.GetTip(jsonHints) is string hintTip && hintTip.Contains("Additional data keys", StringComparison.Ordinal),
             "BatchWindow shows parser quality hints with the full lists in the tooltip");
         await Capture(jsonBatch, "batch-json-hints");
+        string longActor = cloudSample.Replace("\"alice\"", "\"" + new string('a', 4001) + "\"", StringComparison.Ordinal);
+        await jsonBatch.LoadLogsAsync(JsonParserEvaluator.SplitBatchEntries(cloudSample + "\n" + longActor + "\n"));
+        await Until(() => Field<TextBlock>(jsonBatch, "summary").Text!.Contains("complete event previews", StringComparison.Ordinal));
+        Check(Field<TextBlock>(jsonBatch, "summary").Text!.Contains("⚠ 1 with String tokens over 4,000 characters", StringComparison.Ordinal) &&
+            jsonHints.Text!.Contains("1 event has String token values over 4,000 characters", StringComparison.Ordinal) &&
+            jsonHints.Text!.Contains("Actor (1 event, longest 4,001)", StringComparison.Ordinal),
+            "Test log file reports String tokens over 4,000 characters across the file");
+        Check(ToolTip.GetTip(jsonHints) is string oversizedTip && oversizedTip.Contains("String tokens over 4,000 characters (events, longest value):", StringComparison.Ordinal) &&
+            oversizedTip.Contains("Actor (1, 4,001)", StringComparison.Ordinal), "the hint tooltip lists every oversized String token");
+        var batchFilter = Field<ComboBox>(jsonBatch, "filter");
+        batchFilter.SelectedIndex = 6;
+        await Until(() => Field<ListBox>(jsonBatch, "list").ItemCount == 1);
+        Check(Field<ListBox>(jsonBatch, "list").Items.Cast<object>().Single().ToString()!.Contains("⚠ over 4,000 chars: Actor (4,001)", StringComparison.Ordinal),
+            "the oversized-token filter lists only the affected log, naming the token and its length");
+        batchFilter.SelectedIndex = 0;
         jsonBatch.Close();
         await jsonBatchTask;
 
@@ -848,6 +1027,39 @@ internal static class Checks
         Check(Field<TextEditor>(idsPreview, "output").Text.Contains("shop-eu"), "EventPreviewDialog evaluates node paths");
         idsPreview.Close();
         await idsPreviewTask;
+
+        // SNMP trap parser: OID tokens, trap.types, connector trap dump and OID = value input.
+        string snmpSource = File.ReadAllText(Path.Combine(formatsDir, "door-access.sdksnmptrap.properties"));
+        string snmpSample = File.ReadAllText(Path.Combine(formatsDir, "door-access-traps.log"));
+        var snmpPreview = new EventPreviewDialog(snmpSource, snmpSample, formatsDir, "door-access.sdksnmptrap.properties");
+        var snmpPreviewTask = snmpPreview.ShowDialog(main);
+        await Until(() => Field<TextBlock>(snmpPreview, "eventCounter").Text == "Event 1 / 2");
+        Check(snmpPreview.VisibleRows.Any(r => r.Field == "event.name" && r.Value == "Door access denied"), "EventPreviewDialog evaluates SNMP traps by OID");
+        snmpPreview.Close();
+        await snmpPreviewTask;
+        var snmpTokens = new StructuredTokensDialog("SNMP", snmpSource, snmpSample);
+        var snmpTokensTask = snmpTokens.ShowDialog<string?>(main);
+        await Until(() => Controls<TextBlock>(snmpTokens).Any(t => t.Text == "Lab entrance B"));
+        Check(Controls<TextBox>(snmpTokens).Any(t => t.Text == "6") && Controls<TextBox>(snmpTokens).Any(t => t.Text == "1.3.6.1.4.1.32473.2.1.3"),
+            "StructuredTokensDialog shows trap.types and token OIDs");
+        snmpTokens.Close();
+        await snmpTokensTask;
+
+        // Narrow windows move the infrequent commands into More….
+        main.UpdateOverflow(900);
+        Check(main.CommandsOverflow, "a narrow window shows More…");
+        main.UpdateOverflow(1400);
+        Check(!main.CommandsOverflow, "a wide window shows every command");
+
+        // CEF as an input format: each line is read the way native CEF parsing reads it.
+        var cefPreview = EventPreviewDialog.ForCef("CEF:0|Acme|Edge|1.0|100|Login failed|7|src=192.0.2.7 suser=alice\n" +
+            "CEF:0|Acme|Edge|1.0|101|Logout|3|dst=198.51.100.4 duser=bob");
+        var cefPreviewTask = cefPreview.ShowDialog(main);
+        await Until(() => Field<TextBlock>(cefPreview, "eventCounter").Text == "Event 1 / 2");
+        Check(cefPreview.Title == "CEF event preview" && Field<TextEditor>(cefPreview, "output").Text.Contains("192.0.2.7"), "CEF event preview reads CEF lines");
+        Check(cefPreview.VisibleRows.Any(r => r.Field == "event.sourceUserName" && r.Value == "alice"), "CEF extension keys map to event fields");
+        cefPreview.Close();
+        await cefPreviewTask;
 
         // Structured field table with schema checks against a local profile.
         string profilePath = Path.Combine(Path.GetTempPath(), "pd-ui-profiles-" + Guid.NewGuid().ToString("N") + ".json");
@@ -929,6 +1141,158 @@ internal static class Checks
         Check(Field<TextBlock>(main, "elementsTabHeader").Text == "Regex elements", "MainWindow restores Regex tab header");
         Check(Field<CheckBox>(main, "ignoreCase").IsEnabled, "MainWindow re-enables regex options in Regex mode");
         Check(main.Source.Text == origSource && main.Pattern.Text == origPattern && main.Message.Text == origMessage, "Restored default Regex template cleanly");
+        static IEnumerable<string> MenuHeaders(Control c) => (c.ContextMenu?.ItemsSource as IEnumerable<Control> ?? []).OfType<MenuItem>().Select(m => m.Header?.ToString() ?? "");
+        foreach (var editor in new[] { main.Source, main.Message, main.Pattern, Field<TextEditor>(main, "report") })
+            Check(MenuHeaders(editor).Contains("Copy") && MenuHeaders(editor).Contains("Copy all"), "every main-window editor, Message included, has a Copy / Copy all menu");
+        var copyList = Field<ListBox>(main, "captures");
+        Check(MenuHeaders(copyList).SequenceEqual(["Copy row", "Copy value", "Copy all rows"]) &&
+            MenuHeaders(Field<ListBox>(main, "elements")).Contains("Copy value"), "token and element lists offer Copy row, Copy value and Copy all rows");
+        await main.AnalyzeAsync();
+        var captureValue = typeof(MainWindow).GetMethod("CaptureValue", BindingFlags.NonPublic | BindingFlags.Static)!;
+        Check(copyList.Items.Cast<object>().Any(i => (string?)captureValue.Invoke(null, [i]) == "404"), "Copy value returns the full, unlabelled capture value");
+        var setMessageSource = typeof(MainWindow).GetMethod("SetMessageSource", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var messageLabel = Field<TextBlock>(main, "messageLabel");
+        string loadedMessage = main.Message.Text;
+        setMessageSource.Invoke(main, [Path.Combine(Path.GetTempPath(), "azure-activity.json"), loadedMessage]);
+        Check(main.Title!.Contains(" · Message: azure-activity.json · ", StringComparison.Ordinal) && messageLabel.Text!.Contains("azure-activity.json", StringComparison.Ordinal),
+            "a loaded message file is named in the title and the Message label");
+        main.Message.Text = loadedMessage + " extra";
+        Check(main.Title!.Contains("Message: azure-activity.json (edited)", StringComparison.Ordinal), "editing Message after loading marks the file (edited)");
+        main.Message.Text = loadedMessage;
+        Check(main.Title!.Contains("Message: azure-activity.json · ", StringComparison.Ordinal), "restoring the loaded text clears (edited)");
+        main.ApplyTemplate(NewParserDialog.Templates[0]);
+        Check(!main.Title!.Contains("Message:", StringComparison.Ordinal) && messageLabel.Text!.StartsWith("MESSAGE · token colors", StringComparison.Ordinal),
+            "a template sample message forgets the loaded file name");
+        // Review fixes: transient status, configuration-only line jumps, last-capture length check, elements tab.
+        var mainTabs = Field<TabControl>(main, "tabs");
+        var statusText = Field<TextBlock>(main, "status");
+        var reportEditor = Field<TextEditor>(main, "report");
+        mainTabs.SelectedIndex = 0;
+        string plainMessage = main.Message.Text;
+        main.Message.Text = "-- " + plainMessage; // positions 0-2 lie outside every value
+        await main.AnalyzeAsync();
+        string analysisText = statusText.Text!;
+        main.Source.CaretOffset = main.Source.Text.IndexOf("token[1].name", StringComparison.Ordinal) + 3;
+        await Task.Delay(100);
+        Check(statusText.Text != analysisText, "a configuration token line shows its transient property status");
+        main.Message.CaretOffset = 2;
+        main.Message.CaretOffset = 1;
+        await Until(() => statusText.Text == analysisText);
+        Check(statusText.Text == analysisText, "leaving every Message value restores the analysis status, not a transient property message");
+        main.Message.Text = plainMessage;
+        await main.AnalyzeAsync();
+        var goToLine = typeof(MainWindow).GetMethod("GoToReportedLine", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        reportEditor.Text = "JSON error: Line 3: unexpected end";
+        mainTabs.SelectedIndex = 3;
+        reportEditor.CaretOffset = 5;
+        goToLine.Invoke(main, null);
+        Check(mainTabs.SelectedIndex == 3, "a Diagnostics line citing a Message line does not jump in the configuration");
+        reportEditor.Text = "Line 2 · regex: check this";
+        reportEditor.CaretOffset = 3;
+        goToLine.Invoke(main, null);
+        await Task.Delay(150);
+        Check(mainTabs.SelectedIndex == 0 && main.Source.SelectedText == main.Source.Document.GetText(main.Source.Document.GetLineByNumber(2)),
+            "a checker line citing configuration line 2 selects that line");
+        reportEditor.Text = "Duplicate key 'token.count': lines 3, 9. Effective value from line 9";
+        mainTabs.SelectedIndex = 3;
+        reportEditor.CaretOffset = 3;
+        goToLine.Invoke(main, null);
+        await Task.Delay(150);
+        Check(mainTabs.SelectedIndex == 0 && main.Source.SelectedText == main.Source.Document.GetText(main.Source.Document.GetLineByNumber(3)),
+            "a duplicate-key line jumps to the first cited line");
+        (string Pattern, string Message) beforeRepeat = (main.Pattern.Text, main.Message.Text);
+        main.Pattern.Text = @"(?:(\w+) ?)+";
+        main.Message.Text = new string('a', 4500) + " ok";
+        await main.AnalyzeAsync();
+        Check(!statusText.Text!.Contains("over 4,000", StringComparison.Ordinal) &&
+            !copyList.Items.Cast<object>().Any(i => i.ToString()!.Contains('⚠')),
+            "only the last capture of a repeated group is checked against the String limit");
+        main.Pattern.Text = beforeRepeat.Pattern;
+        main.Message.Text = beforeRepeat.Message;
+        await main.AnalyzeAsync();
+        mainTabs.SelectedIndex = 1;
+        main.Message.CaretOffset = 0;
+        int rowBeforeClick = copyList.SelectedIndex;
+        main.Message.CaretOffset = main.Message.Text.IndexOf("404", StringComparison.Ordinal) + 1;
+        await Task.Delay(150);
+        Check(copyList.SelectedIndex == rowBeforeClick, "a Message click on the Regex elements tab keeps the element view");
+        mainTabs.SelectedIndex = 0;
+
+        // Find/Replace, caret position, recent files, Reload message and remembered pane sizes.
+        Check(MenuHeaders(main.Source).Take(2).SequenceEqual(["Find…", "Replace…"]) && main.Source.SearchPanel is not null,
+            "editors offer Find and Replace through the built-in search panel");
+        main.Activate();
+        await Task.Delay(50);
+        main.Source.TextArea.Focus();
+        await Until(() => main.Source.IsKeyboardFocusWithin);
+        main.Source.CaretOffset = main.Source.Document.GetLineByNumber(2).Offset + 3;
+        await Task.Delay(50);
+        Check(Field<TextBlock>(main, "caretPosition").Text == "Configuration · Ln 2, Col 4", "the status row shows the caret line and column of the focused editor");
+        string recentA = Path.Combine(Path.GetTempPath(), "recent-a.properties"), recentB = Path.Combine(Path.GetTempPath(), "recent-b.properties");
+        RecentFiles.Clear();
+        RecentFiles.Add(RecentKind.Parser, recentA);
+        RecentFiles.Add(RecentKind.Parser, recentB);
+        RecentFiles.Add(RecentKind.Parser, recentA);
+        for (int i = 0; i < 12; i++)
+            RecentFiles.Add(RecentKind.Message, Path.Combine(Path.GetTempPath(), $"m{i}.log"));
+        Check(RecentFiles.Get(RecentKind.Parser).SequenceEqual([recentA, recentB]) && RecentFiles.Get(RecentKind.Message).Count == RecentFiles.MaxPerKind &&
+            RecentFiles.Get(RecentKind.Message)[0].EndsWith("m11.log", StringComparison.Ordinal), "recent files are newest first, without duplicates, ten per kind");
+        string messageFilePath = Path.Combine(Path.GetTempPath(), "parser-message-" + Guid.NewGuid() + ".log");
+        File.WriteAllText(messageFilePath, "status=500 message=First version");
+        await (Task)typeof(MainWindow).GetMethod("LoadMessageFileAsync", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(main, [messageFilePath])!;
+        Check(main.Message.Text == "status=500 message=First version" && main.Title!.Contains(Path.GetFileName(messageFilePath), StringComparison.Ordinal) &&
+            RecentFiles.Get(RecentKind.Message)[0] == messageFilePath && Field<Button>(main, "reloadMessageButton").IsVisible,
+            "loading a message file by path names it, records it as recent and offers Reload");
+        File.WriteAllText(messageFilePath, "status=501 message=Second version");
+        await (Task)typeof(MainWindow).GetMethod("ReloadMessageAsync", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(main, null)!;
+        Check(main.Message.Text == "status=501 message=Second version", "Reload message reads the changed file again");
+        File.Delete(messageFilePath);
+        PaneLayout.Save([120, 60, 300]);
+        Check(PaneLayout.Load() is [120, 60, 300], "pane proportions are saved and restored");
+        File.WriteAllText(PaneLayout.SettingsPath, "panes=1,x,3\n");
+        Check(PaneLayout.Load() is null, "an invalid saved layout falls back to the default");
+
+        var extraText = BatchWindow.ExtraEventsText([new("XML", "Not evaluated", "extraevent[0] /scanner/uri", false,
+            new Dictionary<string, string?>(), [], ["extraevent[0]: file not found"], [])]);
+        Check(extraText.Contains("Extra events (1)", StringComparison.Ordinal) && extraText.Contains("file not found", StringComparison.Ordinal),
+            "Log workbench detail lists extra events with their problem");
+        Check(BatchWindow.ExtraEventsText([]) == "", "no extra events, no section");
+
+        // Save notices a parser file that another instance or editor changed after it was opened here.
+        string sharedParser = Path.Combine(Path.GetTempPath(), "pd-shared-" + Guid.NewGuid().ToString("N") + ".sdkrfilereader.properties");
+        try
+        {
+            File.WriteAllText(sharedParser, NewParserDialog.Templates[0].Source);
+            await (Task)typeof(MainWindow).GetMethod("OpenParserFileAsync", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(main, [sharedParser])!;
+            var save = typeof(MainWindow).GetMethod("SaveAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            Check(await (Task<bool>)save.Invoke(main, [false])!, "an unchanged file saves without asking");
+            const string external = "# saved by another window\nregex=(.*)\ntoken.count=1\ntoken[0].name=All\n";
+            File.WriteAllText(sharedParser, external);
+            async Task<bool> SaveAnswering(string choice)
+            {
+                var pending = (Task<bool>)save.Invoke(main, [false])!;
+                var windows = ((IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!).Windows;
+                Window? conflict = null;
+                for (int i = 0; i < 100 && conflict is null && !pending.IsCompleted; i++)
+                {
+                    await Task.Delay(25);
+                    conflict = windows.FirstOrDefault(w => w.Title == "Parser changed on disk");
+                }
+                Check(conflict is not null, "Save asks before overwriting a file changed on disk");
+                if (conflict is not null)
+                    Click(conflict, choice);
+                return await pending;
+            }
+            Check(!await SaveAnswering("Cancel") && File.ReadAllText(sharedParser) == external, "Cancel keeps the other version");
+            Check(await SaveAnswering("Overwrite") && File.ReadAllText(sharedParser) != external, "Overwrite writes this window's version");
+            Check(await (Task<bool>)save.Invoke(main, [false])!, "after overwriting, the next Save does not ask again");
+        }
+        finally
+        {
+            File.Delete(sharedParser);
+        }
+        main.ApplyTemplate(NewParserDialog.Templates[0]);
+        await main.AnalyzeAsync();
 
         // The session is untouched by modal draft tests, so closing cannot prompt for unsaved work.
         Check(!main.IsDirty, "modal previews do not silently modify the main parser");

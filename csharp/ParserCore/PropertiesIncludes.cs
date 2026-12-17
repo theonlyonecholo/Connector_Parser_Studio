@@ -4,15 +4,16 @@ using System.Text.RegularExpressions;
 namespace ParserCore;
 
 /// <summary>
-/// Expands connector parser <c>_include_ relative/path.properties</c> lines with the referenced file's text,
-/// read beneath the dependency root. Later definitions override earlier ones, so the included text takes
-/// the position of the include line exactly as the connector reads it.
+/// Expands connector parser <c>_include_ relative/path.properties</c> lines (also written
+/// <c>_include_=relative/path.properties</c>) with the referenced file's text, read beneath the dependency root.
+/// Later definitions override earlier ones, so the included text takes the position of the include line exactly
+/// as the connector reads it. Paths are relative to the selected dependency root.
 /// </summary>
 public static class PropertiesIncludes
 {
     private const int MaxDepth = 8;
     private const long MaxFileSize = 4 * 1024 * 1024;
-    private static readonly Regex IncludeLine = new(@"^[ \t]*_include_[ \t]+(?<path>\S[^\r\n]*?)[ \t]*$",
+    private static readonly Regex IncludeLine = new(@"^[ \t]*_include_(?:[ \t]*[=:][ \t]*|[ \t]+)(?<path>[^\s=:][^\r\n]*?)[ \t]*$",
         RegexOptions.Multiline | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
 
     public static bool HasIncludes(string source) => source.Contains("_include_", StringComparison.Ordinal) && FindIncludes(source).Any();
@@ -42,10 +43,15 @@ public static class PropertiesIncludes
         ArgumentNullException.ThrowIfNull(source);
         if (!HasIncludes(source))
             return source;
-        return ExpandCore(source, root, problems, [], 0);
+        return ExpandCore(source, root, problems, [], 0, new IncludeBudget());
     }
 
-    private static string ExpandCore(string source, string? root, List<string> problems, HashSet<string> active, int depth)
+    private sealed class IncludeBudget
+    {
+        public long Remaining = MaxFileSize;
+    }
+
+    private static string ExpandCore(string source, string? root, List<string> problems, HashSet<string> active, int depth, IncludeBudget budget)
     {
         var result = new StringBuilder(source.Length);
         int cursor = 0;
@@ -71,7 +77,7 @@ public static class PropertiesIncludes
                 problems.Add($"_include_ {reference}: includes are nested more than {MaxDepth} levels.");
                 return match.Value;
             }
-            string? path = Resolve(root, reference);
+            string? path = ResolveFromParserRoot(root, reference);
             if (path is null)
             {
                 problems.Add($"_include_ {reference}: the file is outside the dependency root or does not exist.");
@@ -84,13 +90,15 @@ public static class PropertiesIncludes
             }
             try
             {
-                if (new FileInfo(path).Length > MaxFileSize)
+                long size = new FileInfo(path).Length;
+                if (size > budget.Remaining)
                 {
-                    problems.Add($"_include_ {reference}: the file exceeds 4 MB.");
+                    problems.Add($"_include_ {reference}: combined includes exceed 4 MB.");
                     return match.Value;
                 }
+                budget.Remaining -= size;
                 string included = File.ReadAllText(path, Encoding.UTF8);
-                return ExpandCore(included.TrimEnd('\r', '\n'), root, problems, active, depth + 1);
+                return ExpandCore(included.TrimEnd('\r', '\n'), root, problems, active, depth + 1, budget);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -104,6 +112,18 @@ public static class PropertiesIncludes
         }
     }
 
+    /// <summary>Allow a redundant root folder prefix without searching parent directories.</summary>
+    internal static string? ResolveFromParserRoot(string root, string reference)
+    {
+        string? path = Resolve(root, reference);
+        if (path is not null)
+            return path;
+        string folder = Path.GetFileName(Path.TrimEndingDirectorySeparator(root));
+        string name = reference.Replace('\\', '/');
+        return folder.Length > 0 && name.StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase)
+            ? Resolve(root, name[(folder.Length + 1)..]) : null;
+    }
+
     /// <summary>Resolves a root-relative reference, rejecting paths that leave the root.</summary>
     internal static string? Resolve(string root, string reference)
     {
@@ -112,11 +132,22 @@ public static class PropertiesIncludes
             string fullRoot = Path.GetFullPath(root);
             string basePath = Path.EndsInDirectorySeparator(fullRoot) ? fullRoot : fullRoot + Path.DirectorySeparatorChar;
             string relative = reference.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+            if (Path.IsPathRooted(relative) || relative.Contains(':') || relative.Split(Path.DirectorySeparatorChar).Contains(".."))
+                return null;
             string path = Path.GetFullPath(Path.Combine(basePath, relative));
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            return path.StartsWith(basePath, comparison) && File.Exists(path) ? path : null;
+            if (!path.StartsWith(basePath, comparison))
+                return null;
+            string current = fullRoot;
+            foreach (string part in path[basePath.Length..].Split(Path.DirectorySeparatorChar))
+            {
+                current = Path.Combine(current, part);
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    return null;
+            }
+            return File.Exists(path) ? path : null;
         }
-        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException)
         {
             return null;
         }

@@ -12,6 +12,7 @@ internal static class PropertyLayout
         ["delimited"] = 0,
         ["key"] = 0,
         ["query"] = 0,
+        ["trap"] = 0,
         ["quote"] = 5,
         ["comments"] = 5,
         ["trim"] = 8,
@@ -27,6 +28,7 @@ internal static class PropertyLayout
         ["token"] = 10,
         ["location"] = 15,
         ["column"] = 15,
+        ["oid"] = 15,
         ["type"] = 20,
         ["types"] = 20,
         ["uri"] = 20,
@@ -52,7 +54,7 @@ internal static class PropertyLayout
             return new(0, ["trigger", "node", "location"]);
         if (key is "delimiter" or "delimited.delimiter" or "quote" or "comments.start.with" or "trim.tokens"
             or "key.delimiter" or "key.value.delimiter" or "keyvalue.casesensitive" or "casesensitive"
-            or "Casesensitive" or "concatenatevalues" or "query")
+            or "Casesensitive" or "concatenatevalues" or "query" or "trap.types")
             return new(0, parts);
         if (key == "trim.message")
             return new(0, ["trim"]);

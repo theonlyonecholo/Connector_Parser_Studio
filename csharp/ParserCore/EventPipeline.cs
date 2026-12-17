@@ -24,8 +24,10 @@ public sealed class EventPipelineSession
     private readonly KeyValueParserEvaluator? keyValueEvaluator;
     private readonly XmlParserEvaluator? xmlEvaluator;
     private readonly DatabaseParserEvaluator? databaseEvaluator;
+    private readonly SnmpTrapParserEvaluator? snmpEvaluator;
     private readonly string? evaluatorError;
     private readonly string? dependencyRoot;
+    private readonly string? parserFolder;
     private readonly string? categorizerRoot;
     private readonly bool hasCategorizer;
     private readonly bool hasSeverityMap;
@@ -41,11 +43,16 @@ public sealed class EventPipelineSession
     private readonly ConcurrentDictionary<string, (MapFileProcessor.CompiledMap? Map, string? Error)> mapCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (EventPipelineSession? Session, string? Error)> processorCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (MapFileProcessor.CompiledMap? Map, string? Error)> nativeCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (Dictionary<string, string>? Map, string? Folder, string? Error)> subParseMaps = new(StringComparer.Ordinal);
 
     public string Family => inspection.Family;
 
     /// <summary>Declared token names (token[n].name) in declaration order, without duplicates.</summary>
     public IReadOnlyList<string> TokenNames => tokenDefs.Select(t => t.Name).Where(n => n.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+
+    /// <summary>Declared token names with their token[n].type, first declaration per name.</summary>
+    public IReadOnlyList<(string Name, string Type)> TokenTypes => tokenDefs.Where(t => t.Name.Length > 0)
+        .DistinctBy(t => t.Name, StringComparer.Ordinal).Select(t => (t.Name, t.Type)).ToArray();
 
     public EventPipelineSession(string source, string? dependencyRoot = null, string? fileName = null, ParserEvaluator? evaluator = null)
         : this(source, dependencyRoot, fileName, evaluator, depth: 0, defaultKeyDelimiter: null, forcedFamily: null)
@@ -56,11 +63,15 @@ public sealed class EventPipelineSession
         int depth, string? defaultKeyDelimiter, string? forcedFamily)
     {
         this.dependencyRoot = dependencyRoot;
+        parserFolder = fileName is not null && Path.IsPathFullyQualified(fileName) ? Path.GetDirectoryName(fileName) : null;
         this.depth = depth;
         var includeProblems = new List<string>();
+        string written = source;
         source = PropertiesIncludes.Expand(source, dependencyRoot, includeProblems);
         doc = new PropertiesDocument(source);
-        var inspected = ParserInspection.Inspect(doc, fileName);
+        var inspected = ReferenceEquals(written, source)
+            ? ParserInspection.Inspect(doc, fileName)
+            : ParserInspection.Inspect(doc, fileName, new PropertiesDocument(written));
         if (forcedFamily is not null && inspected.Family == "Unknown")
             inspected = new ParserInspection(forcedFamily, true, inspected.Diagnostics.Where(d => !d.StartsWith("Parser family:", StringComparison.Ordinal)).ToArray());
         if (includeProblems.Count > 0)
@@ -80,7 +91,11 @@ public sealed class EventPipelineSession
                         this.evaluator = evaluator ?? new ParserEvaluator(source);
                         break;
                     case "JSON":
-                        jsonEvaluator = new JsonParserEvaluator(source);
+                        jsonEvaluator = new JsonParserEvaluator(source)
+                        {
+                            DependencyRoot = dependencyRoot,
+                            ParserFolder = parserFolder
+                        };
                         break;
                     case "Delimited":
                         delimitedEvaluator = new DelimitedParserEvaluator(source);
@@ -94,6 +109,9 @@ public sealed class EventPipelineSession
                     case "Database":
                         databaseEvaluator = new DatabaseParserEvaluator(source);
                         break;
+                    case "SNMP":
+                        snmpEvaluator = new SnmpTrapParserEvaluator(source, fileName);
+                        break;
                 }
             }
             catch (Exception ex) when (ex is FormatException or ArgumentException)
@@ -102,13 +120,15 @@ public sealed class EventPipelineSession
             }
         }
         bool hasEvaluator = this.evaluator is not null || jsonEvaluator is not null || delimitedEvaluator is not null ||
-            keyValueEvaluator is not null || xmlEvaluator is not null || databaseEvaluator is not null;
+            keyValueEvaluator is not null || xmlEvaluator is not null || databaseEvaluator is not null || snmpEvaluator is not null;
         int tokenCount = hasEvaluator ? EventPipeline.Count(doc, "token.count", 5000) : 0;
-        tokenDefs = Enumerable.Range(0, tokenCount).Select(i =>
-        {
-            string prefix = $"token[{i}].";
-            return (doc.Get(prefix + "name"), doc.Get(prefix + "type"), doc.Get(prefix + "format"));
-        }).ToArray();
+        tokenDefs = databaseEvaluator is { ImplicitColumns: true }
+            ? databaseEvaluator.Tokens.Select(t => (t.Name, t.Type, t.Format)).ToArray()
+            : Enumerable.Range(0, tokenCount).Select(i =>
+            {
+                string prefix = $"token[{i}].";
+                return (doc.Get(prefix + "name"), doc.Get(prefix + "type"), doc.Get(prefix + "format"));
+            }).ToArray();
         hasSeverityMap = doc.Values.Keys.Any(k => k.StartsWith("severity.map.", StringComparison.Ordinal));
         hasMultilineRule = doc.Values.ContainsKey("multiline.starts.regex") || doc.Values.ContainsKey("multiline.ends.regex");
         configuredTimeZone = doc.Get("event.deviceTimeZone");
@@ -134,6 +154,61 @@ public sealed class EventPipelineSession
     public EventPreview Evaluate(string input, CancellationToken cancellation = default) =>
         EvaluateInternal(input, cancellation).Preview;
 
+    /// <summary>
+    /// Runs the extraevent[n] parsers of an XQuery parser on the same XML document. Each file is
+    /// extraevent[n].filename under the dependency root, with .xqueryparser.properties appended.
+    /// </summary>
+    /// <summary>True when the parser declares extraevent[n] files (XQuery parsers).</summary>
+    public bool HasExtraEvents => xmlEvaluator?.ExtraEvents.Count > 0;
+
+    /// <summary>The events of the extraevent[n] parsers alone, for callers that evaluate the main event separately (Log workbench).</summary>
+    public IReadOnlyList<EventPreview> EvaluateExtraEvents(string input, CancellationToken cancellation = default) =>
+        HasExtraEvents ? ExtraEventPreviews(input, cancellation).ToList() : [];
+
+    private IEnumerable<EventPreview> ExtraEventPreviews(string input, CancellationToken cancellation)
+    {
+        if (xmlEvaluator is null)
+            yield break;
+        foreach (var extra in xmlEvaluator.ExtraEvents)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string stage = $"extraevent[{extra.Index}]";
+            var loaded = processorCache.GetOrAdd(stage, _ =>
+            {
+                if (depth >= MaxProcessorDepth)
+                    return (null, "maximum nested extraevent depth exceeded.");
+                if (dependencyRoot is null)
+                    return (null, $"{extra.FileName} is not run: open the parser from a folder (dependency root) to resolve extra event files.");
+                string? path = new[] { extra.FileName + ".xqueryparser.properties", extra.FileName }
+                    .Select(c => PropertiesIncludes.ResolveFromParserRoot(dependencyRoot, c)).FirstOrDefault(p => p is not null);
+                if (path is null)
+                    return (null, $"{extra.FileName}.xqueryparser.properties was not found under the dependency root.");
+                try
+                {
+                    var subDoc = PropertiesDocument.Load(path);
+                    var subSession = new EventPipelineSession(subDoc.Source, dependencyRoot, path, null, depth + 1, null, forcedFamily: "XML");
+                    return subSession.Family == "XML" ? (subSession, null) : (null, $"{Path.GetFileName(path)} is '{subSession.Family}', expected an XQuery parser.");
+                }
+                catch (Exception ex) when (ex is IOException or FormatException or NotSupportedException or UnauthorizedAccessException or ArgumentException)
+                {
+                    return (null, ex.Message);
+                }
+            });
+            string label = extra.Name.Length > 0 ? $"{stage} {extra.Name}" : stage;
+            if (loaded.Error is not null)
+            {
+                yield return new(inspection.Family, "Not evaluated", label, false, new Dictionary<string, string?>(StringComparer.Ordinal), [],
+                    [$"{stage}: {loaded.Error}"], dependencies);
+                continue;
+            }
+            foreach (var preview in loaded.Session!.EvaluateAll(input, cancellation))
+                yield return preview with
+                {
+                    Route = $"{label} · {preview.Route}"
+                };
+        }
+    }
+
     public (ParserResult ParseSummary, EventPreview Preview) EvaluateWithSummary(string input, CancellationToken cancellation = default) =>
         EvaluateInternal(input, cancellation);
 
@@ -158,13 +233,27 @@ public sealed class EventPipelineSession
         if (inspection.Family == "XML" && xmlEvaluator is not null)
         {
             var evaluated = xmlEvaluator.Evaluate(input, cancellation);
+            var results = new List<EventPreview>(evaluated.Events.Count + 1);
             if (!evaluated.Success || evaluated.Events.Count == 0)
-                return [EvaluateStructuredEvent(evaluated, null, xmlEvaluator.TriggerLocation, cancellation).Preview];
-            var results = new List<EventPreview>(evaluated.Events.Count);
+                results.Add(EvaluateStructuredEvent(evaluated, null, xmlEvaluator.TriggerLocation, cancellation).Preview);
             foreach (var ev in evaluated.Events)
             {
                 cancellation.ThrowIfCancellationRequested();
                 results.Add(EvaluateStructuredEvent(evaluated, ev, xmlEvaluator.TriggerLocation, cancellation).Preview);
+            }
+            results.AddRange(ExtraEventPreviews(input, cancellation));
+            return results;
+        }
+        if (inspection.Family == "SNMP" && snmpEvaluator is not null)
+        {
+            var evaluated = snmpEvaluator.Evaluate(input, cancellation);
+            if (!evaluated.Success || evaluated.Events.Count == 0)
+                return [EvaluateStructuredEvent(evaluated, null, "trap", cancellation).Preview];
+            var results = new List<EventPreview>(evaluated.Events.Count);
+            foreach (var ev in evaluated.Events)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                results.Add(EvaluateStructuredEvent(evaluated, ev, "trap", cancellation).Preview);
             }
             return results;
         }
@@ -262,6 +351,13 @@ public sealed class EventPipelineSession
             var result = databaseEvaluator.Evaluate(input, cancellation);
             return EvaluateStructuredEvent(result, result.Events.FirstOrDefault(), "query", cancellation);
         }
+        if (inspection.Family == "SNMP")
+        {
+            if (snmpEvaluator is null)
+                return ConfigError();
+            var result = snmpEvaluator.Evaluate(input, cancellation);
+            return EvaluateStructuredEvent(result, result.Events.FirstOrDefault(), "trap", cancellation);
+        }
         return ConfigError();
     }
 
@@ -293,16 +389,30 @@ public sealed class EventPipelineSession
             return (failedSummary, new(inspection.Family, ParseState.MainMismatch.ToString(), defaultRoute, false, fields, trace, diagnostics, dependencies));
         }
         if (inspection.Family == "Database")
+        {
             diagnostics.Add("Database query is simulated offline against sample rows; no JDBC connection is executed.");
+            if (databaseEvaluator is { ImplicitColumns: true })
+            {
+                diagnostics.Add("No tokens are declared: the event mappings read the query's result columns by name.");
+                var missing = ev.Tokens.Where(t => !t.Found && t.Name.StartsWith("_DB_", StringComparison.Ordinal)).Select(t => t.Name).ToArray();
+                if (missing.Length > 0)
+                    diagnostics.Add($"{string.Join(", ", missing)} {(missing.Length == 1 ? "is" : "are")} supplied by the connector at run time; add {(missing.Length == 1 ? "it" : "them")} to the sample row to preview {(missing.Length == 1 ? "it" : "them")}.");
+            }
+        }
         if (evaluated.Events.Count > 1 && ev.EventIndex == 0)
             diagnostics.Add($"{inspection.Family} matched {evaluated.Events.Count} events; showing event 1 ({ev.Route}).");
 
-        var tokens = new Dictionary<string, string?>(StringComparer.Ordinal);
-        var context = new Dictionary<string, string?>(StringComparer.Ordinal);
+        // JDBC looks result columns up by label without regard to case (Oracle reports EVENTNAME for eventname),
+        // so a token-less database parser's mappings resolve columns the same way.
+        var names = databaseEvaluator is { ImplicitColumns: true } ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var tokens = new Dictionary<string, string?>(names);
+        var context = new Dictionary<string, string?>(names);
         CheckTimeZone(diagnostics, Issue);
 
         if (xmlEvaluator is not null)
             diagnostics.AddRange(xmlEvaluator.Warnings);
+        if (snmpEvaluator is not null)
+            diagnostics.AddRange(snmpEvaluator.Warnings);
         var rawByName = new Dictionary<string, string?>(StringComparer.Ordinal);
         foreach (var extracted in ev.Tokens)
         {
@@ -350,6 +460,7 @@ public sealed class EventPipelineSession
             diagnostics.Add($"JSON trigger matched {evaluated.Events.Count} events; showing event 1 ({ev.TriggerPath}).");
         if (jsonEvaluator is not null)
             diagnostics.AddRange(jsonEvaluator.Warnings);
+        diagnostics.AddRange(ev.FormatWarnings);
 
         var tokens = new Dictionary<string, string?>(StringComparer.Ordinal);
         var context = new Dictionary<string, string?>(StringComparer.Ordinal);
@@ -374,6 +485,7 @@ public sealed class EventPipelineSession
         }
 
         RunPostExtractionStages(tokens, fields, context, trace, diagnostics, Issue, parsed: null, input: "", cancellation);
+        ApplyJsonSubParsers(ev, rawByName, fields, context, trace, diagnostics, Issue, cancellation);
 
         var summary = new ParserResult(ParseState.Matched, true, "", ev.TriggerPath, evaluated.Status, [], []);
         return (summary, new(inspection.Family, ParseState.Matched.ToString(), ev.TriggerPath, complete, fields, trace, diagnostics, dependencies));
@@ -454,6 +566,8 @@ public sealed class EventPipelineSession
                 tokens[name] = converted;
                 context[name] = converted;
                 trace.Add(new("Token conversion", name, raw, converted, "Converted"));
+                if (TokenLengthLimit.Exceeds(type, raw))
+                    diagnostics.Add(TokenLengthLimit.Describe(name, raw!.Length));
                 if (type == "TimeStamp" && (resolvedTimeZone is null || resolvedTimeZone == TimeZoneInfo.Utc))
                     diagnostics.Add(name + ": timestamps without offsets are interpreted in UTC by this local preview.");
             }
@@ -462,9 +576,41 @@ public sealed class EventPipelineSession
                 issue(name + ": " + ex.Message);
             }
         }
+        if (databaseEvaluator is not { ImplicitColumns: true } && jsonEvaluator is null)
+            return;
+        // Token-less database parsers: sample-row columns outside the SELECT list (SELECT *) pass through as strings;
+        // so do the tokens a JSON __collection format names from its array.
+        foreach (var (name, raw) in rawByName)
+        {
+            if (!seenNames.Add(name))
+                continue;
+            tokens[name] = raw;
+            context[name] = raw;
+            trace.Add(new("Token conversion", name, raw, raw, "Converted"));
+        }
     }
 
     private void RunPostExtractionStages(Dictionary<string, string?> tokens, Dictionary<string, string?> fields,
+        Dictionary<string, string?> context, List<EventWrite> trace, List<string> diagnostics,
+        Action<string> issue, ParserResult? parsed, string input, CancellationToken cancellation)
+    {
+        // Operations the preview can only approximate (their result depends on connector data) leave notes;
+        // they are shown with the diagnostics but do not make the event incomplete.
+        var approximations = new List<string>();
+        using (EventExpressions.CollectNotes(approximations))
+        {
+            try
+            {
+                RunPostExtractionStagesCore(tokens, fields, context, trace, diagnostics, issue, parsed, input, cancellation);
+            }
+            finally
+            {
+                diagnostics.AddRange(approximations);
+            }
+        }
+    }
+
+    private void RunPostExtractionStagesCore(Dictionary<string, string?> tokens, Dictionary<string, string?> fields,
         Dictionary<string, string?> context, List<EventWrite> trace, List<string> diagnostics,
         Action<string> issue, ParserResult? parsed, string input, CancellationToken cancellation)
     {
@@ -474,6 +620,32 @@ public sealed class EventPipelineSession
             complete = false;
             issue(message);
         }
+        // A token-less database parser may name columns its query does not return (__oneOf(:port,port,dstport) picks
+        // whichever exists); the connector reads a missing column as null, so the preview does too, with a note.
+        // A JSON parser with a __collection token names tokens after array contents, which differ from event to event.
+        bool collectionNames = jsonEvaluator is not null && tokenDefs.Any(t => t.Format.TrimStart().StartsWith("__collection(", StringComparison.Ordinal));
+        bool absentColumnsAreNull = databaseEvaluator is { ImplicitColumns: true } || collectionNames;
+        var absentColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string? EvaluateMapping(string expression)
+        {
+            while (true)
+            {
+                try
+                {
+                    return EventExpressions.Evaluate(expression, context, 0, resolvedTimeZone);
+                }
+                catch (NotSupportedException ex) when (absentColumnsAreNull && absentColumns.Count < 1000 &&
+                    ex.Message.StartsWith(EventExpressions.UnknownReference, StringComparison.Ordinal) &&
+                    absentColumns.Add(ex.Message[EventExpressions.UnknownReference.Length..]))
+                {
+                    string column = ex.Message[EventExpressions.UnknownReference.Length..];
+                    context[column] = null;
+                    diagnostics.Add(collectionNames
+                        ? $"{column} is not a token of this event (a __collection format names tokens from its array); it reads as null."
+                        : $"{column} is not a column of the sample row; it reads as null, as a column the query does not return.");
+                }
+            }
+        }
         void Assign(string field, string expression, string stage, string type = "", string format = "")
         {
             cancellation.ThrowIfCancellationRequested();
@@ -482,7 +654,7 @@ public sealed class EventPipelineSession
             {
                 if (!EventPipeline.IsAssignment(field))
                     throw new NotSupportedException("Unsupported target field: " + field);
-                string? value = EventExpressions.Evaluate(expression, context, 0, resolvedTimeZone);
+                string? value = EvaluateMapping(expression);
                 if (type.Length > 0 && type != "null")
                     value = EventExpressions.Convert(value, type, format == "null" ? "" : format, resolvedTimeZone);
                 if (value is not null && EventFieldCatalog.BuiltIn.TryGetValue(field, out var definition))
@@ -898,8 +1070,8 @@ public sealed class EventPipelineSession
 
         string normalized = new string(eventSource.ToLowerInvariant().Where(char.IsAsciiLetterOrDigit).ToArray());
         string? path = normalized.Length == 0 ? null
-            : PropertiesIncludes.Resolve(dependencyRoot!, $"nt/nt_eventlog.{normalized}.sdkrfilereader.properties");
-        path ??= PropertiesIncludes.Resolve(dependencyRoot!, "nt/nt_eventlog.common.sdkrfilereader.properties");
+            : PropertiesIncludes.ResolveFromParserRoot(dependencyRoot!, $"nt/nt_eventlog.{normalized}.sdkrfilereader.properties");
+        path ??= PropertiesIncludes.ResolveFromParserRoot(dependencyRoot!, "nt/nt_eventlog.common.sdkrfilereader.properties");
         if (path is null)
         {
             trace.Add(new(dependency.Stage, sourceField, sourceValue, sourceValue,
@@ -933,6 +1105,104 @@ public sealed class EventPipelineSession
         if (clearAfter)
             ClearProcessedField(dependency.Stage, nameField, fields, context, trace);
         return true;
+    }
+
+    /// <summary>
+    /// __subParse(mapFileName) tokens: the map file (key,name lines, from the parser root) names the sub-parser for
+    /// the token's value; name.jsonparser.properties, beside the map file or under the parser root, then parses the
+    /// same event node and its fields are merged over the parent's. A value the map lacks leaves the parent event
+    /// as it is, as the connector does after logging an error.
+    /// </summary>
+    private void ApplyJsonSubParsers(JsonEventResult ev, Dictionary<string, string?> rawByName, Dictionary<string, string?> fields,
+        Dictionary<string, string?> context, List<EventWrite> trace, List<string> diagnostics,
+        Action<string> issue, CancellationToken cancellation)
+    {
+        if (jsonEvaluator is null)
+            return;
+        foreach (var (tokenName, mapFile) in jsonEvaluator.SubParseTokens)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string stage = $"__subParse({mapFile})";
+            string? key = rawByName.GetValueOrDefault(tokenName)?.Trim();
+            if (string.IsNullOrEmpty(key))
+            {
+                trace.Add(new(stage, tokenName, key, key, "Skipped: token is empty"));
+                continue;
+            }
+            if (depth >= MaxProcessorDepth)
+            {
+                issue(stage + ": maximum nested sub-parser depth exceeded.");
+                continue;
+            }
+            if (dependencyRoot is null)
+            {
+                issue(stage + ": sub-parsers are not run: open the parser from a folder (dependency root).");
+                continue;
+            }
+            var map = subParseMaps.GetOrAdd(mapFile, _ =>
+            {
+                string? path = BesideOrUnderRoot(parserFolder, mapFile);
+                if (path is null)
+                    return (null, null, mapFile + " was not found beside the parser or under the dependency root.");
+                try
+                {
+                    return (JsonParserEvaluator.ReadKeyMap(path), Path.GetDirectoryName(path), null);
+                }
+                catch (Exception ex) when (ex is IOException or FormatException or UnauthorizedAccessException)
+                {
+                    return (null, null, ex.Message);
+                }
+            });
+            if (map.Error is not null)
+            {
+                issue(stage + ": " + map.Error);
+                continue;
+            }
+            if (!map.Map!.TryGetValue(key, out string? name) || name.Length == 0)
+            {
+                trace.Add(new(stage, tokenName, key, key, "Skipped: no sub-parser for this value"));
+                diagnostics.Add($"{stage}: no sub-parser for {tokenName} '{key}'; the connector logs an error and sends the parent event.");
+                continue;
+            }
+            string file = name.Replace('\\', '/');
+            if (!file.EndsWith(".properties", StringComparison.OrdinalIgnoreCase))
+                file += ".jsonparser.properties";
+            string? parserPath = BesideOrUnderRoot(map.Folder, file);
+            if (parserPath is null)
+            {
+                issue($"{stage}: {file} (for {tokenName} '{key}') was not found under the dependency root.");
+                continue;
+            }
+            trace.Add(new(stage, tokenName, key, key, $"Value '{key}' → {Path.GetFileName(parserPath)}"));
+            var loaded = processorCache.GetOrAdd("__subParse|" + parserPath, _ =>
+            {
+                try
+                {
+                    var subDoc = PropertiesDocument.Load(parserPath);
+                    var subSession = new EventPipelineSession(subDoc.Source, dependencyRoot, parserPath, null, depth + 1, null, forcedFamily: "JSON");
+                    return subSession.Family == "JSON" ? (subSession, null) : (null, $"{Path.GetFileName(parserPath)} is '{subSession.Family}', expected a JSON parser.");
+                }
+                catch (Exception ex) when (ex is IOException or FormatException or NotSupportedException or UnauthorizedAccessException or ArgumentException)
+                {
+                    return (null, ex.Message);
+                }
+            });
+            if (loaded.Error is not null)
+            {
+                issue(stage + ": " + loaded.Error);
+                continue;
+            }
+            var subPreview = loaded.Session!.Evaluate(ev.EventJson ?? "", cancellation);
+            MergeProcessorResult(stage, "JSON sub-parser", subPreview, overrideMappings: true, fields, context, trace, diagnostics, issue);
+        }
+    }
+
+    /// <summary>A file named beside a folder (the parser's, or the map's) or else from the parser root.</summary>
+    private string? BesideOrUnderRoot(string? folder, string reference)
+    {
+        if (folder is not null && PropertiesIncludes.Resolve(folder, reference) is string candidate)
+            return candidate;
+        return dependencyRoot is null ? null : PropertiesIncludes.ResolveFromParserRoot(dependencyRoot, reference);
     }
 
     private static bool MergeProcessorResult(string stage, string label, EventPreview subPreview, bool overrideMappings,

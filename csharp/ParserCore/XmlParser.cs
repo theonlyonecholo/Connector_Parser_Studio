@@ -10,8 +10,12 @@ using System.Xml.XPath;
 
 namespace ParserCore;
 
-/// <summary>Secure offline evaluator for connector XML connector parsers (*.xmlparser.properties / *.sdkxmlfilereader.properties).</summary>
-public sealed class XmlParserEvaluator
+/// <summary>
+/// Secure offline evaluator for connector XML parsers: *.xmlparser.properties / *.sdkxmlfilereader.properties
+/// (trigger.node.location or unique.element.path) and *.xqueryparser.properties (hop nodes, trigger.node.expression,
+/// token[n].expression and token[n].node; see XmlParser.XQuery.cs).
+/// </summary>
+public sealed partial class XmlParserEvaluator
 {
     private readonly PropertiesDocument document;
     private readonly string triggerLocation;
@@ -44,8 +48,13 @@ public sealed class XmlParserEvaluator
     {
         Source = source;
         document = new PropertiesDocument(source);
+        UsesXQuery = IsXQuery(document);
         string configuredTrigger = ReadTrigger(document);
-        if (XmlNodePath.LooksLikeNodePath(configuredTrigger))
+        if (UsesXQuery)
+        {
+            triggerLocation = configuredTrigger;
+        }
+        else if (XmlNodePath.LooksLikeNodePath(configuredTrigger))
         {
             eventPath = XmlNodePath.Parse(configuredTrigger);
             triggerLocation = eventPath.Text;
@@ -74,26 +83,33 @@ public sealed class XmlParserEvaluator
         }
         int count = EventPipeline.Count(document, "token.count", 5000);
         var list = new List<StructuredTokenDefinition>(count);
+        string selectorKey = UsesXQuery ? "expression" : "location";
         for (int i = 0; i < count; i++)
         {
             string prefix = $"token[{i}].";
             string name = document.Get(prefix + "name");
-            string location = document.Get(prefix + "location");
+            string location = document.Get(prefix + selectorKey);
             if (string.IsNullOrWhiteSpace(name))
                 throw new FormatException($"token[{i}].name is required.");
             if (string.IsNullOrWhiteSpace(location))
-                throw new FormatException($"token[{i}].location is required for XML parsers.");
+                throw new FormatException(UsesXQuery
+                    ? $"token[{i}].expression is required for XQuery parsers."
+                    : $"token[{i}].location is required for XML parsers.");
             string type = document.Get(prefix + "type");
             string format = document.Get(prefix + "format");
             list.Add(new(i, name, location.Trim(), type.Length > 0 ? type : "String", format));
         }
         // Some production parsers repeat token names; like the JSON evaluator, warn and let
         // the last non-null value win in event mapping instead of rejecting the parser.
-        Warnings = list.GroupBy(t => t.Name, StringComparer.Ordinal).Where(g => g.Count() > 1)
+        var warnings = list.GroupBy(t => t.Name, StringComparer.Ordinal).Where(g => g.Count() > 1)
             .Select(g => $"Duplicate token name '{g.Key}' at {string.Join(", ", g.Select(t => $"token[{t.Index}]"))} (the last non-null match wins in event mapping).")
-            .ToArray();
+            .ToList();
         tokens = list.ToArray();
-        tokenPaths = tokens.Select(t => UsesNodePath(t.Selector, eventPath is not null) ? ParseTokenPath(t) : null).ToArray();
+        tokenPaths = UsesXQuery ? new XmlNodePath?[tokens.Length]
+            : tokens.Select(t => UsesNodePath(t.Selector, eventPath is not null) ? ParseTokenPath(t) : null).ToArray();
+        if (UsesXQuery)
+            xquery = ReadXQuery(document, tokens, warnings);
+        Warnings = warnings;
         additionalDataEnabled = document.Get("additionaldata.enabled").Equals("true", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -111,6 +127,9 @@ public sealed class XmlParserEvaluator
             if (doc.Root is null)
                 return new(false, "XML document has no root element.", [], "XML document has no root element.");
             int[] lineOffsets = BuildLineOffsets(input);
+            RemoveDefaultNamespace(doc, namespaces);
+            if (xquery is not null)
+                return EvaluateXQuery(xquery, doc, input, lineOffsets, cancellation);
             var nsManager = BuildNamespaceManager(doc, namespaces);
 
             List<XElement> eventNodes = SelectEvents(doc, triggerLocation, nsManager).Take(StructuredParserHelpers.MaxEventsPerDocument).ToList();
@@ -173,13 +192,14 @@ public sealed class XmlParserEvaluator
         }
     }
 
-    /// <summary>The configured event selector: unique.element.path when present, otherwise trigger.node.location.</summary>
+    /// <summary>The configured event selector: trigger.node.expression (XQuery parsers), unique.element.path, or trigger.node.location.</summary>
     public static string ReadTrigger(PropertiesDocument document) =>
         document.Get(TriggerKey(document)) is { Length: > 0 } value && value.Trim().Length > 0 ? value.Trim() : "/";
 
     /// <summary>The key that holds the event selector of <paramref name="document"/>.</summary>
     public static string TriggerKey(PropertiesDocument document) =>
-        document.Get(UniqueElementPathKey).Trim().Length > 0 && document.Get("trigger.node.location").Trim().Length == 0
+        IsXQuery(document) ? XQueryTriggerKey
+        : document.Get(UniqueElementPathKey).Trim().Length > 0 && document.Get("trigger.node.location").Trim().Length == 0
             ? UniqueElementPathKey
             : "trigger.node.location";
 
@@ -187,6 +207,12 @@ public sealed class XmlParserEvaluator
     public static void WriteTrigger(PropertiesDocument document, string? trigger)
     {
         string value = string.IsNullOrWhiteSpace(trigger) ? "/" : trigger.Trim();
+        if (IsXQuery(document))
+        {
+            // XQuery parsers keep the expression as written: relative paths and $hop references are meaningful.
+            document.Set(XQueryTriggerKey, value);
+            return;
+        }
         if (XmlNodePath.LooksLikeNodePath(value))
         {
             document.Set(UniqueElementPathKey, value);
@@ -321,6 +347,7 @@ public sealed class XmlParserEvaluator
             throw new FormatException("Token names must be unique.");
 
         var doc = new PropertiesDocument(source);
+        string selectorKey = IsXQuery(doc) ? "expression" : "location";
         doc.RemoveWhere(key =>
         {
             if (!key.StartsWith("token[", StringComparison.Ordinal))
@@ -335,7 +362,7 @@ public sealed class XmlParserEvaluator
             var token = tokens[i];
             string prefix = $"token[{i}].";
             doc.Set(prefix + "name", token.Name.Trim());
-            doc.Set(prefix + "location", token.Selector.Trim());
+            doc.Set(prefix + selectorKey, token.Selector.Trim());
             doc.Set(prefix + "type", token.Type.Trim());
             doc.Set(prefix + "format", token.Format.Length == 0 ? null : token.Format);
         }
@@ -400,7 +427,7 @@ public sealed class XmlParserEvaluator
         return raw.StartsWith('/') ? raw : "/" + raw;
     }
 
-    private static XDocument ParseSecureXml(string xml)
+    internal static XDocument ParseSecureXml(string xml)
     {
         var settings = new XmlReaderSettings
         {
@@ -581,7 +608,7 @@ public sealed class XmlParserEvaluator
         return true;
     }
 
-    private static void CollectLeaves(XElement element, string prefix, string rawXml, int[] lineOffsets, List<StructuredLeaf> leaves, CancellationToken cancellation)
+    internal static void CollectLeaves(XElement element, string prefix, string rawXml, int[] lineOffsets, List<StructuredLeaf> leaves, CancellationToken cancellation)
     {
         if (leaves.Count >= StructuredParserHelpers.MaxLeaves)
             return;
@@ -612,7 +639,7 @@ public sealed class XmlParserEvaluator
         }
     }
 
-    private static void CollectAdditional(XElement element, string keyPath, HashSet<string> mappedKeys,
+    internal static void CollectAdditional(XElement element, string keyPath, HashSet<string> mappedKeys,
         Dictionary<string, string?> additional, CancellationToken cancellation)
     {
         if (additional.Count >= 500)
@@ -645,7 +672,7 @@ public sealed class XmlParserEvaluator
         }
     }
 
-    private static int[] BuildLineOffsets(string text)
+    internal static int[] BuildLineOffsets(string text)
     {
         var offsets = new List<int> { 0 };
         for (int i = 0; i < text.Length; i++)
@@ -654,7 +681,7 @@ public sealed class XmlParserEvaluator
         return offsets.ToArray();
     }
 
-    private static (int Index, int Length) FindNodeSpan(IXmlLineInfo info, string value, string rawXml, int[] lineOffsets)
+    internal static (int Index, int Length) FindNodeSpan(IXmlLineInfo info, string value, string rawXml, int[] lineOffsets)
     {
         if (!info.HasLineInfo() || info.LineNumber < 1 || info.LineNumber > lineOffsets.Length)
             return (-1, 0);

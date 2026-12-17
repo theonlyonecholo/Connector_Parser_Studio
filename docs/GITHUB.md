@@ -2,15 +2,14 @@
 
 For the cross-platform edition, use `scripts/verify-cross-platform.ps1` (or the Bash equivalent)
 and `scripts/package-cross-platform.ps1`. The new package has `app/linux-x64/`
-and `app/win-x64/`, each with its own runtime, notices and checksums. Attach separate
-platform archives to a Release. The `scripts/package.ps1` script packages the WinForms
+and `app/win-x64/`, each with its own runtime, notices and checksums. The script also
+writes the platform archives (`-win-x64.zip`, `-linux-x64.tar.gz`) and
+`SHA256SUMS-<version>.txt` beside the folder; attach those to a Release. The `scripts/package.ps1` script packages the WinForms
 distribution described below. See [cross-platform packaging](CROSS_PLATFORM.md).
 
-The prepared directory is an independent repository root: source, documentation,
-examples and scripts live together; `app/` contains the compiled application.
-The `app/` binaries are intentionally not ignored, so they can be synchronized
-alongside the sources. For release downloads, ZIP `app/` and attach it to a GitHub
-Release; retain the runtime requirement in the release description.
+Publish the source tree separately from the compiled application. Attach the matching
+archives and checksums to a release only after reviewing the exact commit and its
+distribution rights. Keep the existing tags unchanged.
 
 ## First upload
 
@@ -26,7 +25,7 @@ Equivalent local setup from the prepared directory:
 
 ```powershell
 git init -b main
-git add .
+git add .github csharp docs examples scripts README.md CONTRIBUTING.md CHANGELOG.md global.json .gitignore .gitattributes .editorconfig
 git status
 git commit -m "Initial C# parser designer"
 ```
@@ -41,7 +40,7 @@ Synthetic `.log` examples remain included because they are
 part of the regression tests.
 
 Package scripts exclude PDF manuals. Bundled samples are selected by `scripts/packaged-examples.txt`.
-Do not commit vendor material such as manuals, shipped connector parsers, map
+Do not commit vendor material such as manuals, third-party parser collections, map
 files or samples copied from them. Examples and fixtures must be original,
 synthetic content (documentation IP ranges such as 192.0.2.0/24, invented
 product names), and help text must be written in the project's own words with

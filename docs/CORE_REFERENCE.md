@@ -93,11 +93,19 @@ definitions with no pattern. Limits are 1,000 definitions and 5,000 total patter
   `event.name`-style assignments and `additionaldata.name` entries. `additionaldata.enabled`
   and `additionaldata.duplicate.keys.allowed` are settings, never entries.
 - `IsConsumerOnly`: fields the event format reference reserves for event consumers (`agent*` except
-  `agentSeverity`, `customer*`, zone references, geo-location, `eventId`, parser
-  identification). `rawEvent` is deliberately excluded; see the field catalog document.
+  `agentSeverity`, `customer*`, zone references, geo-location, `eventId`). `rawEvent` is
+  deliberately excluded; see the field catalog document. `parserVersion` and
+  `parserIdentifier` are ordinary fields (`Fields`): connector parsers set them.
+- `SuggestField`: for a field missing from the known fields, the documented field an older
+  name corresponds to (`targetAddress` → `destinationAddress`, `customStringN` →
+  `deviceCustomStringN`, …), else the
+  nearest known name within one or two edits; null when there is no clear equivalent.
+  Used by `Warnings` and `SchemaValidator`.
 - `AdditionalDataNameWarnings`: event format custom extension naming checks (one alphanumeric
   word, not an Extension Dictionary full or short name).
-- `Tokens`: declared token names and types.
+- `Tokens`: declared token names and types. A database parser without tokens gets its
+  query's result columns (`DatabaseParserEvaluator.ColumnNames`), matched without regard
+  to case.
 - `Constant`: builds a quoted `__stringConstant` expression.
 - `Apply`: rejects invalid keys, empty expressions and duplicate targets; replaces
   direct and additionaldata assignments while preserving submessage mappings and other
@@ -136,7 +144,7 @@ the last trace stage that wrote the value, schema check and severity), `event.*`
 - `Analyze`: findings for constructs that differ between java.util.regex and .NET
   (ASCII `\d \w \s \b` in Java, Java's extra `.` line terminators, syntax only one
   engine accepts).
-- `EmulateJavaDefaults`: rewrites a pattern so .NET approximates Java's defaults.
+- `EmulateJavaDefaults`: rewrites a pattern so .NET approximates Java's defaults: ASCII `\d \w \s \b`, Java's dot, `\0` octal escapes as `\uXXXX`, and (when case is ignored without `(?u)`) case-sensitive non-ASCII letters.
 - `Compare`: per sample line, the .NET result, the emulated result and, when
   `FindJava` locates a JDK (JAVA_HOME or PATH), the real java.util.regex result from a
   temporary source-file program (30 s timeout, temporary folder removed).
@@ -176,8 +184,14 @@ duplicate keys with physical line numbers.
 
 `JsonParserEvaluator` is a partial class: `JsonParser.cs` holds the records and
 evaluation, `JsonParser.Inspection.cs` leaf inspection and `SplitBatchEntries`,
-`JsonParser.Paths.cs` path resolution and type inference, and `JsonParser.Spans.cs`
-the UTF-16 value-span mapping. `JsonTokenGenerator` has its own file.
+`JsonParser.Paths.cs` path resolution and type inference, `JsonParser.Spans.cs`
+the UTF-16 value-span mapping, and `JsonParser.Formats.cs` the token formats
+`__uri()` (`UriText`), `__collection(...)` (`CollectionTokens`, `ReadKeyMap`) and
+`__subParse(...)` (`SubParseTokens`; `EventPipelineSession` runs the sub-parsers).
+`DependencyRoot` and `ParserFolder` (init) locate `__collection` map files;
+`JsonEventResult.EventJson` carries the event node for sub-parsers, and
+`FormatWarnings` the format problems of that event. Collection tokens follow the
+declared ones in `JsonEventResult.Tokens`, with indexes from `token.count` on. `JsonTokenGenerator` has its own file.
 
 
 - `JsonParserEvaluator`: evaluates standalone and extra-processor JSON parsers
@@ -208,6 +222,13 @@ connector parser families (zero external NuGet dependencies):
   `unique.element.path` and node-path token locations are evaluated through
   `XmlNodePath`; `ReadTrigger` / `WriteTrigger` keep the key that matches the syntax.
   Duplicate token names produce `Warnings` (last non-null value wins).
+- `XmlParserEvaluator` XQuery mode (`XmlParser.XQuery.cs`, `UsesXQuery`, `IsXQuery`):
+  `trigger.node.expression`, `hop.node[n]`, `token[n].expression` / `token[n].node`,
+  `root.nodes`, `trigger.node.name` and `namespace[n].prefix=default`, evaluated as
+  XPath 1.0 through an `XsltContext` that supplies the `$` variables and a few XQuery
+  functions (`TranslateXQuery` rewrites `eq`/`ne`/…, `fn:` and comma sequences).
+  `InspectEventLeaves` lists leaves relative to the first trigger node. `ExtraEvents`
+  are run by `EventPipelineSession.EvaluateAll` as child sessions.
 
 ## XmlNodePath.cs
 
@@ -220,11 +241,21 @@ XPath leaves for parsers that use node paths.
 
 ## PropertiesIncludes.cs
 
-`Expand` replaces `_include_` lines with the referenced properties files beneath a
-dependency root (at most 8 levels, cycle detection, 4 MB in total) and reports
-problems instead of throwing. Used by `EventPipelineSession` and the NT subparser.
+`Expand` replaces `_include_ path` and `_include_=path` lines with the referenced
+properties files beneath a dependency root (at most 8 levels, cycle detection, 4 MB in
+total) and reports problems instead of throwing. Used by `EventPipelineSession`, the NT
+subparser and `ParserInspection.WithIncludes`. `ResolveFromParserRoot` resolves a path
+beneath the selected folder and rejects absolute paths, parent traversal and links.
+`MapFileProcessor` and the NT subparser and XQuery extra-event lookups use it too.
 - `DatabaseParserEvaluator`: `query` + SQL `SELECT` column extraction, evaluated offline
-  against JSON, CSV (with header), or key=value sample rows.
+  against JSON, CSV (with header), or key=value sample rows. `ExtractQueryColumns` splits
+  the select list only outside parentheses and quotes and stops at the first top-level
+  `FROM`, so `CAST(... AS ...)` and `EXTRACT(... FROM ...)` stay whole. Without
+  `token.count` or `token[n]` keys, `ImplicitColumns` is true and the tokens are
+  `ColumnNames`: the query's columns, then the `_DB_*` connector values the mappings use.
+  Sample-row columns outside the SELECT list are added to each row's tokens; the
+  pipeline then resolves column names without regard to case and reads a column the
+  query does not return as null, with a note.
 
 ## JavaRegexCompat.cs
 
@@ -234,7 +265,16 @@ atomic groups `(?>...)` without altering capture-group numbering.
 
 ## EventExpressions.cs
 
-Allowlisted evaluator for supported connector expressions (`__stringConstant`,
+Allowlisted evaluator for supported connector expressions. The operations taken from the
+developer guide's operation table live in `EventExpressions.Operations.cs`
+(`GuideOperations`, `EvaluateGuideOperation`, `GuideOperationNames`). `__getDeviceDirection`,
+`__getNormalizedOS` and `__getTimeZone` are approximations: when they guess, they add a note
+to the list registered with `CollectNotes` (per thread, until the scope is disposed);
+`EventPipelineSession` collects the notes around the mapping stages and adds them to the
+event's diagnostics without marking it incomplete. See
+[Event pipeline](EVENT_PIPELINE.md) for the list and the preview's conventions. The
+original set (`__stringConstant`,
+`__getVendor` (returns the vendor name as given),
 `__integerConstant`, `__longConstant`, `__concatenate`, `__ifThenElse`,
 `__oneOf`, `__oneOfInteger`, `__oneOfLong`, `__oneOfAddress`, `__safeToInteger`,
 `__safeToLong`, `__safeToDouble`, `__safeToDate`, `__toLowerCase`,
@@ -261,7 +301,9 @@ type conversions (`String`, `Integer`, `Long`, `Double`, `IPAddress`,
   `map`, `json`, `regex`, `delimited`, `keyvalue`, `standardkeyvalue`, `xml` and
   `ntsubparser` extra processors with cycle-depth bounds. `ntsubparser` selects
   `nt/nt_eventlog.<source>.sdkrfilereader.properties` from `eventsourcefield`, falling
-  back to `nt_eventlog.common`.
+  back to `nt_eventlog.common`. Token conversion adds a diagnostic for a String token value
+  over the destination limit (`TokenLengthLimit`). `TokenTypes` lists each
+  declared token with its `token[n].type`.
 - `MapFileProcessor`: enforces root-path containment, resolves connector parser filename
   stems for parser extra processors, and loads bounded CSV maps (100,000 rows):
   exact, `regex.` and `range.` getters, `set.event.*`, `set.additionaldata.*` and
@@ -269,8 +311,67 @@ type conversions (`String`, `Integer`, `Long`, `Double`, `IPAddress`,
   `InRange` handles decimal and IPv4/IPv6 ranges.
 - `ParserCoverage` (`ParserCoverage.cs`): aggregates the `EventPreview`s of a batch
   run into quality hints: declared tokens (`EventPipelineSession.TokenNames`) that
-  never received a value, and the average number and keys of unmapped
-  additional-data fields. Single-threaded; used by the batch window.
+  never received a value, the average number and keys of unmapped
+  additional-data fields, and String tokens over `TokenLengthLimit.StringLimit`
+  (`OversizedEvents`, `OversizedTokens` with events and longest value). Built from
+  `EventPipelineSession.TokenTypes` so token types are known; `Add` returns the
+  oversized tokens of that event. Single-threaded; used by the batch window.
+
+## TokenLengthLimit.cs
+
+- `TokenLengthLimit.StringLimit` (4000): the preview warning threshold for String values.
+- `AppliesTo(type)`: String tokens, and tokens without a type. `Exceeds(type, value)`
+  flags values longer than the limit, counted in UTF-16 units like Java `String.length()`.
+- `Length` (plain `5 chars`), `Label` (row text such as `⚠ 4,001 chars > 4,000 limit`) and
+  `Describe` (diagnostic text) format numbers with `Count`, which uses the invariant
+  culture so messages do not depend on regional settings.
+
+## FileFingerprint.cs
+
+`FileFingerprint(Length, Sha256)` records a file's content when the parser is opened or
+saved. `ChangedSince(path, known)` is true when the file now holds other content; a missing
+file or an unknown fingerprint counts as unchanged. Both editions call it before Save and ask
+before overwriting a file that another window or editor changed.
+
+## WorkingSetting.cs
+
+`WorkingSetting.Read`/`Write`/`InSync` map each family's main setting to the working
+field shared by both editions (regex, JSON or XML event location, delimiter,
+`key.delimiter | key.value.delimiter`, SQL query, SNMP `trap.types`);
+`SuggestedFileName` gives the connector's file suffix for Save as. `StructuredDebug.Analyze`
+runs a structured family on a sample and returns a `DebugResult` with one match per event
+and one group per token, value positions included.
+
+## SnmpTrapParser.cs
+
+`SnmpTrapParserEvaluator(source, fileName)` previews SNMP trap parsers. `ByOid` is true when
+`trap.types`, a `.sdksnmptrap.properties` name or any `token[n].oid` is present; tokens are then
+matched by OID (exact, or with an instance suffix), otherwise by varbind position. `FileTrapType`
+comes from `sdksnmp.N.snmptrap.properties`. `ReadTraps` reads the connector's trap dump and
+`OID = value` lines into `SnmpTrap` records (header, varbinds with value spans); `Evaluate`
+returns one `StructuredEventResult` per trap of an accepted type. `InspectLeaves`,
+`SplitBatchEntries` and `Apply` (which keeps `trap.types` before `token.count`) serve the UI.
+
+## CefEvents.cs
+
+`CefEvents.Evaluate(text, ct)` reads each non-empty line as a CEF event and returns one
+`EventPreview` per line; `Parse(line)` reads one. The header is split on unescaped `|`
+(`\|` and `\\` are decoded); the extension is split before each `key=` that follows
+whitespace, so values keep their spaces, and `\=`, `\\`, `\n` and `\r` are decoded. `Keys`
+maps short CEF names and full field names to event fields; other keys become
+`additionaldata.<key>`. CEF dates are converted with `EventExpressions.Convert`; a malformed
+header or unreadable date leaves the event incomplete.
+
+## RecentFiles.cs
+
+- `RecentFiles`: the most-recently-used parser and message files (`RecentKind`), newest
+  first, at most `MaxPerKind` (10) each, stored as `parser=path` / `message=path` lines in
+  `recent-files.properties`. Shared by the cross-platform and WinForms editions; storage
+  problems never interrupt work (an unreadable list is empty, a failed save is ignored).
+  `SettingsPath` can be redirected, which the UI tests do.
+- `UserData.PathFor(name)`: the per-user settings folder of both editions, the local
+  application-data directory / `ConnectorParserStudio` (`%LOCALAPPDATA%` on Windows,
+  `~/.local/share` on Linux).
 
 ## Error handling convention
 

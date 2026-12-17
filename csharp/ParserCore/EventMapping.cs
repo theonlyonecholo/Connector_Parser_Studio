@@ -36,6 +36,8 @@ public static class EventMapping
         // Producer fields of the event format reference (the public event format reference, Version 27) not listed in the connector parser table.
         Add("String", "agentSeverity eventOutcome reason");
         Add("Integer", "deviceDirection deviceProcessId sourceProcessId destinationProcessId");
+        // Parser identification of the event format reference (Version 27): set by the connector's own parser files.
+        Add("String", "parserVersion parserIdentifier");
         foreach (var (family, type, count) in new[] { ("String", "String", 6), ("Number", "Long", 3), ("Date", "TimeStamp", 2), ("IPv6Address", "IPAddress", 3), ("FloatingPoint", "Double", 4) })
             for (int i = 1; i <= count; i++)
             {
@@ -46,8 +48,10 @@ public static class EventMapping
     }
     /// <summary>
     /// Fields the event format reference reserves for event consumers (the connector or another event consumer): agent*, customer*,
-    /// zone references, geo-location, eventId and parser identification. Event producers must not set them.
+    /// zone references, geo-location and eventId. Event producers must not set them.
     /// rawEvent is also listed there, but the connector parser guide lets a parser assign it when PreserveRawEvent=No.
+    /// parserVersion and parserIdentifier identify the parser file that processed the event; a connector parser is part of
+    /// the consumer, and connector parsers set both, so they are not reported here.
     /// </summary>
     public static bool IsConsumerOnly(string field)
     {
@@ -59,7 +63,80 @@ public static class EventMapping
         return name.StartsWith("agent", StringComparison.Ordinal) || name.StartsWith("customer", StringComparison.Ordinal) ||
             name.EndsWith("ZoneURI", StringComparison.Ordinal) || name.EndsWith("ZoneExternalID", StringComparison.Ordinal) ||
             name.EndsWith("ZoneKey", StringComparison.Ordinal) || name.Contains("GeoLatitude", StringComparison.Ordinal) ||
-            name.Contains("GeoLongitude", StringComparison.Ordinal) || name is "eventId" or "parserVersion" or "parserIdentifier";
+            name.Contains("GeoLongitude", StringComparison.Ordinal) || name is "eventId";
+    }
+
+    // Suggest current field names only when the older name has a clear equivalent.
+    private static readonly Dictionary<string, string> OlderNames = BuildOlderNames();
+    private static Dictionary<string, string> BuildOlderNames()
+    {
+        var names = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["eventName"] = "name",
+            ["eventCategory"] = "deviceEventCategory",
+            ["protocol"] = "transportProtocol",
+            ["service"] = "destinationServiceName",
+            ["sourceDomain"] = "sourceNtDomain",
+            ["targetDomain"] = "destinationNtDomain",
+            ["targetWebURL"] = "requestUrl",
+            ["targetWebMethod"] = "requestMethod",
+            ["attackerUserPrivileges"] = "sourceUserPrivileges",
+            ["translatedSourceAddress"] = "sourceTranslatedAddress",
+            ["translatedSourcePort"] = "sourceTranslatedPort",
+            ["translatedTargetAddress"] = "destinationTranslatedAddress",
+            ["translatedTargetPort"] = "destinationTranslatedPort",
+        };
+        foreach (string suffix in new[] { "Address", "Port", "HostName", "UserId", "UserName", "ProcessName", "ServiceName" })
+            names["target" + suffix] = "destination" + suffix;
+        for (int i = 1; i <= 6; i++)
+            names["customString" + i] = "deviceCustomString" + i;
+        for (int i = 1; i <= 3; i++)
+            names["customNumber" + i] = "deviceCustomNumber" + i;
+        for (int i = 1; i <= 2; i++)
+            names["customDate" + i] = "deviceCustomDate" + i;
+        return names;
+    }
+
+    /// <summary>
+    /// Explains a field that is not among <paramref name="knownFields"/>: the documented field an older name corresponds to,
+    /// or the nearest known name when the field looks misspelled. Returns null when there is nothing to suggest.
+    /// </summary>
+    public static string? SuggestField(string field, IEnumerable<string>? knownFields = null)
+    {
+        if (!field.StartsWith("event.", StringComparison.Ordinal))
+            return null;
+        var known = (knownFields ?? Fields.Keys).ToHashSet(StringComparer.Ordinal);
+        string name = field[6..];
+        if (OlderNames.TryGetValue(name, out string? current) && known.Contains("event." + current))
+            return $"Older name for event.{current}: prefer event.{current}.";
+        string? nearest = null;
+        int best = int.MaxValue;
+        foreach (string candidate in known)
+        {
+            if (!candidate.StartsWith("event.", StringComparison.Ordinal) || Math.Abs(candidate.Length - field.Length) > 2)
+                continue;
+            int distance = EditDistance(name.ToLowerInvariant(), candidate[6..].ToLowerInvariant());
+            if (distance < best)
+                (best, nearest) = (distance, candidate);
+        }
+        int allowed = name.Length >= 12 ? 2 : name.Length >= 5 ? 1 : 0;
+        return nearest is not null && best <= allowed ? $"Did you mean {nearest}?" : null;
+    }
+
+    private static int EditDistance(string a, string b)
+    {
+        var previous = new int[b.Length + 1];
+        var current = new int[b.Length + 1];
+        for (int j = 0; j <= b.Length; j++)
+            previous[j] = j;
+        for (int i = 1; i <= a.Length; i++)
+        {
+            current[0] = i;
+            for (int j = 1; j <= b.Length; j++)
+                current[j] = Math.Min(Math.Min(current[j - 1] + 1, previous[j] + 1), previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1));
+            (previous, current) = (current, previous);
+        }
+        return previous[b.Length];
     }
 
     // Event field key names (short forms) from the event extension dictionary, Version 27.
@@ -118,6 +195,9 @@ public static class EventMapping
         foreach (var item in doc.Values.Where(kv => Regex.IsMatch(kv.Key, @"\Atoken\[[0-9]+\]\.name\z", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100))))
             if (item.Value.Length > 0)
                 tokens[item.Value] = doc.Get(item.Key[..^4] + "type");
+        // A database parser without tokens references its query's result columns by name, without regard to case.
+        if (tokens.Count == 0 && doc.Get("query").Trim().Length > 0)
+            return DatabaseParserEvaluator.ColumnNames(doc).ToDictionary(c => c, _ => "String", StringComparer.OrdinalIgnoreCase);
         return tokens;
     }
     public static string Constant(string text) => "__stringConstant(\"" + text.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n") + "\")";
@@ -142,12 +222,13 @@ public static class EventMapping
     {
         var warnings = new List<string>();
         var tokens = Tokens(source);
+        bool collection = source.Contains("__collection(", StringComparison.Ordinal);
         foreach (var a in assignments)
         {
             bool additional = IsAdditionalDataField(a.Field);
             string? expected = null;
             if (!additional && !(fieldTypes ?? Fields).TryGetValue(a.Field, out expected))
-                warnings.Add(a.Field + ": custom or unknown field; verify it in the target connector.");
+                warnings.Add(a.Field + ": custom or unknown field" + (SuggestField(a.Field, (fieldTypes ?? Fields).Keys) is string hint ? ". " + hint : "; verify it in the target connector."));
             if (IsConsumerOnly(a.Field))
                 warnings.Add(a.Field + ": the event format reference reserves this field for event consumers (connector and downstream consumers); event producers must not set it.");
             warnings.AddRange(AdditionalDataNameWarnings(a.Field, fieldTypes));
@@ -158,7 +239,8 @@ public static class EventMapping
                     warnings.Add($"{a.Field}: token {a.Expression} has type {effectiveActual}; the target field expects {expected}.");
             }
             else if (Regex.IsMatch(a.Expression, @"\A[A-Za-z][A-Za-z0-9_]*\z", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
-                warnings.Add($"{a.Field}: reference {a.Expression} is not among the declared tokens.");
+                warnings.Add($"{a.Field}: reference {a.Expression} is not among the declared tokens" +
+                    (collection ? " (a __collection token format may name it from its array; check it in the event preview)." : "."));
         }
         if (!assignments.Any(a => a.Field == "event.name"))
             warnings.Add("event.name is missing; the guide marks it as required. A submessage or downstream parser may supply it.");

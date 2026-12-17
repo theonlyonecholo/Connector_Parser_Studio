@@ -20,6 +20,7 @@ internal static class HelpUi
         BatchForm => "batch",
         AdvancedDialog => "severity",
         ParserSourceDialog => "properties",
+        AppearanceDialog => "appearance",
         _ => "start"
     };
     public static void Describe(Control control, string topic, string text)

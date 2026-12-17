@@ -49,27 +49,40 @@ Action vector paths live in `Icons.cs`.
   keeps the same number of rows at the 880 × 700 minimum window size.
 - **Structured event preview.** A searchable field table (field, value, set by,
   schema check) with Trace, Diagnostics and JSON tabs.
-- **Theme and density.** Light, Dark or System theme and Comfortable or Compact
-  density, chosen in the header and saved per user (`appearance.properties`).
+- **Theme and fonts.** Light, Dark or System theme and, under **Fonts…**, the
+  interface and text-editor fonts and sizes, chosen in the header and saved per
+  user (`appearance.properties`).
   Colors are theme resources in `Appearance.cs` (window, editors, cards, header,
   icons, status and check text); controls bind to them, so switching is live.
   Capture highlight colors are the same in both themes, with dark text.
-  Comfortable keeps the original 34 px controls; Compact uses 27 px controls and
-  tighter list rows and tabs.
+  Control heights and padding scale with the interface font size: 30 px commands
+  and fields at the default 14 px. Fixed heading and caption sizes keep their
+  proportion to the interface size.
 - **Quieter submessage sidebar.** Smaller commands; each definition shows its
   pattern count and each pattern a muted regex preview; definitions collapse
   (double-click, Left/Right, Collapse all / Expand all). Usage guidance moved to
   the tooltip and Help.
 
+- **Resizable, remembered panes (2.8.8).** Message, the working pattern and the
+  lower work area share the window height in proportion; each keeps a minimum
+  height, so no pane can be dragged off screen. Double-clicking a splitter
+  restores the default; proportions are remembered between sessions.
+- **Editor affordances (2.8.8).** Line numbers in properties editors, the caret
+  line and column at the right of the status line, Find/Replace and copy menus
+  on every editor and result list, and the loaded message file named in the
+  title bar and Message label.
+
+- **Before/after history in the event preview (2.8.8).** Selecting a field row
+  shows every stage that wrote it, with the value before and after; Set by counts
+  the changes when more than one stage changed the value.
+- **Route badges in the submessage sidebar (2.8.8).** After a test, ✓ route and
+  ✓ won mark the definition and pattern that matched; ✗ marks those tried
+  without a match. The marks clear when the draft changes.
+- **Overflow menu at small widths (2.8.8).** Below 1,100 pixels, Category maps,
+  Severity / processors and CEF events move into More….
+
 ## Suggested next changes — not implemented
 
-1. **Resizable editor panes.** Let users adjust the message, regex and configuration
-   areas; remember sizes and restore a useful default.
-2. **Before/after history in the event preview.** Expand a field row to show
-   every stage that changed it.
-3. **Clear status badges.** Combine color with words and symbols for Match,
+1. **Clear status badges.** Combine color with words and symbols for Match,
    Partial, Error and Incomplete. A legend should explain that partial highlighting
    is an estimate, not proof of the first failing character.
-4. **Route badges in the submessage sidebar.** Mark the definition and pattern that
-   won the last test.
-5. **Overflow menu at small widths** for infrequent commands.

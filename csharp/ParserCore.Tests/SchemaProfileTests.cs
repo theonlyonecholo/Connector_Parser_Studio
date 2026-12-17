@@ -67,6 +67,12 @@ public static partial class CoreSuite
             Check(EventFieldTable.Filter(rows, "Allowed alice").Single().Field == "event.name", "every word must match");
             Check(EventFieldTable.Filter(rows, "zzz-no-such-text").Count == 0);
             Check(EventFieldTable.Filter(rows, "error").Single().Field == "event.destinationPort");
+            var nameHistory = rows.Single(r => r.Field == "event.name");
+            var lines = EventFieldTable.DescribeHistory(nameHistory);
+            Check(nameHistory.History is { Count: > 0 } && lines.Count == nameHistory.History.Count && lines[^1].StartsWith($"{lines.Count}. {nameHistory.SetBy}:", StringComparison.Ordinal) &&
+                lines[^1].Contains("\"Allowed alice\"", StringComparison.Ordinal), string.Join(" | ", lines));
+            Check(nameHistory.Changes >= 1 && nameHistory.Changes <= nameHistory.History!.Count);
+            Check(EventFieldTable.DescribeHistory(new EventFieldRow("event.message", null, "", "", "")).Single().Contains("no recorded stage", StringComparison.Ordinal));
         });
     }
 }

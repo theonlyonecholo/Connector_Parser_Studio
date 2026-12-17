@@ -11,22 +11,21 @@ namespace ParserDesigner.CrossPlatform;
 /// <summary>Tests logs, JSON, CSV/delimited, key-value, XML, or database sample rows against an immutable parser snapshot.</summary>
 internal sealed class BatchWindow : Window
 {
-    private sealed record MappingSummary(bool Complete, bool Categorized, string Summary);
+    private sealed record MappingSummary(bool Complete, bool Categorized, string Summary, bool Oversized = false);
     private sealed record LogRow(int Index, int Line, string Text, ParserResult? Result, string Mapping = "")
     {
         public override string ToString() => $"{Line} · {State(Result)} · {Result?.MessageId} · {Result?.Route} · {Mapping}\n{Text[..Math.Min(150, Text.Length)]}";
     }
     private readonly ListBox list = new(), captures = new();
-    private readonly ComboBox filter = new() { ItemsSource = new[] { "All logs", "Matches", "Problems", "Untested", "Incomplete event processing", "No category values" }, SelectedIndex = 0, MinWidth = 130 };
+    private readonly ComboBox filter = new() { ItemsSource = new[] { "All logs", "Matches", "Problems", "Untested", "Incomplete event processing", "No category values", "Tokens over 4,000 characters" }, SelectedIndex = 0, MinWidth = 130 };
     private readonly ComboBox encoding = new() { ItemsSource = new[] { "UTF-8", "Latin-1" }, SelectedIndex = 0 };
     private readonly TextBlock summary = Ui.Label("Open a log, CSV, JSON, XML, or sample-row file. Line-oriented formats test one line per event; JSON/XML/Database split records automatically.");
-    private readonly TextBlock hints = new()
+    private readonly TextBlock hints = Appearance.ScaleFont(new TextBlock
     {
-        FontSize = 13,
         TextWrapping = TextWrapping.Wrap,
         IsVisible = false,
         Margin = new Thickness(0, 4, 0, 0)
-    };
+    }, 13);
     private readonly TextEditor message = Ui.Editor(readOnly: true), description = Ui.Editor(readOnly: true);
     private readonly CaptureHighlighter painter;
     private readonly SemaphoreSlim batchWorker = new(1), detailWorker = new(1);
@@ -42,6 +41,7 @@ internal sealed class BatchWindow : Window
     private KeyValueParserEvaluator? keyValueEvaluator;
     private XmlParserEvaluator? xmlEvaluator;
     private DatabaseParserEvaluator? databaseEvaluator;
+    private SnmpTrapParserEvaluator? snmpEvaluator;
     private EventPipelineSession pipelineSession;
     private CancellationTokenSource? runCancellation, detailCancellation;
     private int runVersion, detailVersion;
@@ -58,7 +58,7 @@ internal sealed class BatchWindow : Window
         this.dependencyRoot = dependencyRoot;
         this.fileName = fileName;
         CompileSnapshot(source, out parserFamily, out evaluator, out jsonEvaluator, out delimitedEvaluator,
-            out keyValueEvaluator, out xmlEvaluator, out databaseEvaluator, out pipelineSession);
+            out keyValueEvaluator, out xmlEvaluator, out databaseEvaluator, out snmpEvaluator, out pipelineSession);
         Ui.Setup(this, "Log workbench · Cross-platform", 1300, 860);
         painter = CaptureHighlighter.Attach(message);
         Appearance.Use(hints, TextBlock.ForegroundProperty, Appearance.WarningText);
@@ -68,7 +68,7 @@ internal sealed class BatchWindow : Window
         string HelpTopic() => parserFamily switch
         {
             "JSON" => "json",
-            "Delimited" or "Key-value" or "XML" or "Database" => "parser-formats",
+            "Delimited" or "Key-value" or "XML" or "Database" or "SNMP" => "parser-formats",
             _ => "batch"
         };
         var tools = Ui.Bar(Ui.AsyncButton("Open logs…", () => Ui.Guard(this, OpenAsync)), encoding,
@@ -103,7 +103,7 @@ internal sealed class BatchWindow : Window
     private void CompileSnapshot(string source, out string family, out ParserEvaluator? regexEval,
         out JsonParserEvaluator? jsonEval, out DelimitedParserEvaluator? delimEval,
         out KeyValueParserEvaluator? kvEval, out XmlParserEvaluator? xmlEval,
-        out DatabaseParserEvaluator? dbEval, out EventPipelineSession session)
+        out DatabaseParserEvaluator? dbEval, out SnmpTrapParserEvaluator? snmpEval, out EventPipelineSession session)
     {
         family = ParserInspection.Inspect(source, fileName).Family;
         regexEval = null;
@@ -112,6 +112,7 @@ internal sealed class BatchWindow : Window
         kvEval = null;
         xmlEval = null;
         dbEval = null;
+        snmpEval = null;
         switch (family)
         {
             case "JSON":
@@ -132,6 +133,10 @@ internal sealed class BatchWindow : Window
                 break;
             case "Database":
                 dbEval = new DatabaseParserEvaluator(source);
+                session = new EventPipelineSession(source, dependencyRoot, fileName);
+                break;
+            case "SNMP":
+                snmpEval = new SnmpTrapParserEvaluator(source, fileName);
                 session = new EventPipelineSession(source, dependencyRoot, fileName);
                 break;
             default:
@@ -165,7 +170,7 @@ internal sealed class BatchWindow : Window
         string configSnapshot = ConfigurationSource;
         var loaded = await Task.Run(() =>
         {
-            if (family is "JSON" or "XML" or "Database")
+            if (family is "JSON" or "XML" or "Database" or "SNMP")
             {
                 if (new FileInfo(file).Length > 32 * 1024 * 1024)
                     throw new FormatException("The preview file size limit is 32 MB.");
@@ -174,6 +179,7 @@ internal sealed class BatchWindow : Window
                 {
                     "JSON" => JsonParserEvaluator.SplitBatchEntries(content),
                     "XML" => XmlParserEvaluator.SplitBatchEntries(content),
+                    "SNMP" => SnmpTrapParserEvaluator.SplitBatchEntries(content),
                     _ => DatabaseParserEvaluator.SplitBatchEntries(content)
                 };
             }
@@ -210,7 +216,7 @@ internal sealed class BatchWindow : Window
         string family = parserFamily;
         // Rebuild session so external CSV or parser processor edits on disk are picked up when retesting.
         var session = new EventPipelineSession(source, dependencyRoot, fileName, snapshot);
-        var coverage = new ParserCoverage(session.TokenNames);
+        var coverage = new ParserCoverage(session.TokenTypes);
         hints.IsVisible = false;
         pipelineSession = session;
         mappingResults = mapped;
@@ -229,11 +235,24 @@ internal sealed class BatchWindow : Window
                         cancellation.ThrowIfCancellationRequested();
                         var (parseSummary, preview) = session.EvaluateWithSummary(entries[i].Text, cancellation);
                         output[i] = parseSummary;
-                        coverage.Add(preview);
+                        var tooLong = coverage.Add(preview);
                         bool categorized = CategoryMap.Fields.Any(f => !string.IsNullOrEmpty(preview.Fields.GetValueOrDefault("event." + f)));
-                        mapped[i] = new MappingSummary(preview.Complete, categorized, preview.Complete
+                        string mappingText = preview.Complete
                             ? categorized ? "Event processed · categorized" : "Event processed · no categories"
-                            : "Event processing incomplete");
+                            : "Event processing incomplete";
+                        bool complete = preview.Complete;
+                        if (session.HasExtraEvents)
+                        {
+                            // extraevent[n] parsers run on the same document; an incomplete one makes the row incomplete.
+                            var extras = session.EvaluateExtraEvents(entries[i].Text, cancellation);
+                            int extrasComplete = extras.Count(e => e.Complete);
+                            complete &= extrasComplete == extras.Count;
+                            mappingText += $" · extra events {extrasComplete:N0}/{extras.Count:N0} complete";
+                        }
+                        if (tooLong.Count > 0)
+                            mappingText += $" · ⚠ over {TokenLengthLimit.Count(TokenLengthLimit.StringLimit)} chars: " +
+                                string.Join(", ", tooLong.Select(t => $"{t.Token} ({TokenLengthLimit.Count(t.Length)})"));
+                        mapped[i] = new MappingSummary(complete, categorized, mappingText, tooLong.Count > 0);
                         if (i % 100 == 0)
                         {
                             int completed = i + 1;
@@ -252,7 +271,10 @@ internal sealed class BatchWindow : Window
             {
                 int tested = output.Count(r => r is not null), matched = output.Count(r => r?.Success == true);
                 summary.Text = $"{entries.Count:N0} logs · {matched:N0} {family} matches · {tested - matched:N0} {family} problems · {entries.Count - tested:N0} untested\n" +
-                    $"{mapped.Count(r => r?.Complete == true):N0} complete event previews · {mapped.Count(r => r?.Categorized == true):N0} with category values";
+                    $"{mapped.Count(r => r?.Complete == true):N0} complete event previews · {mapped.Count(r => r?.Categorized == true):N0} with category values" +
+                    (coverage.OversizedEvents > 0
+                        ? $" · ⚠ {TokenLengthLimit.Count(coverage.OversizedEvents)} with String tokens over {TokenLengthLimit.Count(TokenLengthLimit.StringLimit)} characters"
+                        : "");
                 ShowHints(coverage);
                 Refresh();
             }
@@ -271,6 +293,14 @@ internal sealed class BatchWindow : Window
         {
             tip.Add("Tokens without a value:");
             tip.AddRange(unfilled);
+        }
+        var oversized = coverage.OversizedTokens;
+        if (oversized.Count > 0)
+        {
+            if (tip.Count > 0)
+                tip.Add("");
+            tip.Add($"String tokens over {TokenLengthLimit.Count(TokenLengthLimit.StringLimit)} characters (events, longest value):");
+            tip.AddRange(oversized.Select(t => $"{t.Token} ({TokenLengthLimit.Count(t.Events)}, {TokenLengthLimit.Count(t.Longest)})"));
         }
         var extra = coverage.AdditionalDataKeys;
         if (extra.Count > 0)
@@ -299,6 +329,7 @@ internal sealed class BatchWindow : Window
             3 => currentResults.ElementAtOrDefault(i) is null,
             4 => currentMapped.ElementAtOrDefault(i)?.Complete == false,
             5 => currentMapped.ElementAtOrDefault(i)?.Categorized == false,
+            6 => currentMapped.ElementAtOrDefault(i)?.Oversized == true,
             _ => true
         }).Select(i => new LogRow(i, logs[i].LineNumber, logs[i].Text, currentResults.ElementAtOrDefault(i), currentMapped.ElementAtOrDefault(i)?.Summary ?? "")).ToArray();
         refreshing = true;
@@ -338,6 +369,7 @@ internal sealed class BatchWindow : Window
         var kvSnapshot = keyValueEvaluator;
         var xmlSnapshot = xmlEvaluator;
         var dbSnapshot = databaseEvaluator;
+        var snmpSnapshot = snmpEvaluator;
         string family = parserFamily;
         var session = pipelineSession;
         string source = ConfigurationSource;
@@ -347,6 +379,7 @@ internal sealed class BatchWindow : Window
             ParserResult detail;
             BatchHighlighting highlighting;
             EventPreview eventPreview;
+            IReadOnlyList<EventPreview> extraEvents = [];
             try
             {
                 if (jsonSnapshot is not null)
@@ -366,12 +399,13 @@ internal sealed class BatchWindow : Window
                         ? "Highlighted JSON values were extracted by token[n].location."
                         : "Red: JSON parsing or trigger.node.location failed.");
                 }
-                else if (delimSnapshot is not null || kvSnapshot is not null || xmlSnapshot is not null || dbSnapshot is not null)
+                else if (delimSnapshot is not null || kvSnapshot is not null || xmlSnapshot is not null || dbSnapshot is not null || snmpSnapshot is not null)
                 {
                     StructuredEvaluationResult structuredEval = await Task.Run(() =>
                         delimSnapshot is not null ? delimSnapshot.Evaluate(row.Text, cancellation)
                         : kvSnapshot is not null ? kvSnapshot.Evaluate(row.Text, cancellation)
                         : xmlSnapshot is not null ? xmlSnapshot.Evaluate(row.Text, cancellation)
+                        : snmpSnapshot is not null ? snmpSnapshot.Evaluate(row.Text, cancellation)
                         : dbSnapshot!.Evaluate(row.Text, cancellation), cancellation);
                     eventPreview = await Task.Run(() => session.Evaluate(row.Text, cancellation), cancellation);
                     var firstEvent = structuredEval.Events.FirstOrDefault();
@@ -393,6 +427,8 @@ internal sealed class BatchWindow : Window
                     highlighting = await Task.Run(() => BatchHighlighting.Analyze(source, row.Text, detail, cancellation), cancellation);
                     eventPreview = await Task.Run(() => session.Evaluate(row.Text, cancellation), cancellation);
                 }
+                if (session.HasExtraEvents)
+                    extraEvents = await Task.Run(() => session.EvaluateExtraEvents(row.Text, cancellation), cancellation);
             }
             finally { detailWorker.Release(); }
             if (closed || version != detailVersion || cancellation.IsCancellationRequested)
@@ -406,6 +442,7 @@ internal sealed class BatchWindow : Window
                     .Select(t => $"{t.Stage} · {t.Field} · {t.Status} · {t.After}")) +
                 "\n" + string.Join("\n", CategoryMap.Fields.Select(f => $"event.{f}: {eventPreview.Fields.GetValueOrDefault("event." + f) ?? "(unset)"}")) +
                 "\n" + string.Join("\n", eventPreview.Diagnostics) +
+                ExtraEventsText(extraEvents) +
                 "\nHighlight colors describe extraction/routing only. Category values and processing failures are shown above.";
             Paint();
         }
@@ -416,6 +453,15 @@ internal sealed class BatchWindow : Window
                 description.Text = "Unable to evaluate selected log: " + ex.Message;
         }
     }
+    /// <summary>The extraevent[n] events of an XQuery parser: one line each with its route, state and first problem.</summary>
+    internal static string ExtraEventsText(IReadOnlyList<EventPreview> extraEvents) =>
+        extraEvents.Count == 0 ? "" :
+        $"\n\nExtra events ({extraEvents.Count:N0}):\n" + string.Join("\n", extraEvents.Take(50).Select(e =>
+            $"{e.Route} · {(e.Complete ? "complete" : e.ParseState)}" +
+            (e.Fields.GetValueOrDefault("event.name") is { Length: > 0 } name ? $" · event.name: {name}" : "") +
+            (e.Diagnostics.FirstOrDefault() is { } problem && !e.Complete ? $" · {problem}" : ""))) +
+        (extraEvents.Count > 50 ? $"\n… +{extraEvents.Count - 50:N0} more" : "");
+
     private void Paint(ParserCapture? selected = null)
     {
         IEnumerable<Highlight> spans = selectedHighlighting?.Spans ?? [];
@@ -439,7 +485,7 @@ internal sealed class BatchWindow : Window
                 await ApplyAsync(updatedJson);
             return;
         }
-        if (parserFamily is "Delimited" or "Key-value" or "XML" or "Database")
+        if (parserFamily is "Delimited" or "Key-value" or "XML" or "Database" or "SNMP")
         {
             string? updatedStructured = await new StructuredTokensDialog(parserFamily, ConfigurationSource, text).ShowDialog<string?>(this);
             if (updatedStructured is not null)
@@ -467,7 +513,7 @@ internal sealed class BatchWindow : Window
             Ui.Label("Full .properties configuration. Apply validates the configuration for its parser family, then retests the file."), editor,
             Ui.Bar(Ui.AsyncButton("Apply and retest", () => Ui.Guard(dialog, () =>
             {
-                CompileSnapshot(editor.Text, out _, out _, out _, out _, out _, out _, out _, out _);
+                CompileSnapshot(editor.Text, out _, out _, out _, out _, out _, out _, out _, out _, out _);
                 dialog.Close(editor.Text);
                 return Task.CompletedTask;
             })),
@@ -488,7 +534,7 @@ internal sealed class BatchWindow : Window
     internal async Task ApplyAsync(string source)
     {
         CompileSnapshot(source, out string family, out var validatedRegex, out var validatedJson,
-            out var validatedDelim, out var validatedKv, out var validatedXml, out var validatedDb, out var session);
+            out var validatedDelim, out var validatedKv, out var validatedXml, out var validatedDb, out var validatedSnmp, out var session);
         parserFamily = family;
         evaluator = validatedRegex;
         jsonEvaluator = validatedJson;
@@ -496,12 +542,13 @@ internal sealed class BatchWindow : Window
         keyValueEvaluator = validatedKv;
         xmlEvaluator = validatedXml;
         databaseEvaluator = validatedDb;
+        snmpEvaluator = validatedSnmp;
         pipelineSession = session;
         ConfigurationSource = source;
         await RunAsync();
     }
     private sealed record CaptureItem(ParserCapture Capture)
     {
-        public override string ToString() => $"{Capture.Stage} · {Capture.Name} · @{Capture.Index} +{Capture.Length} · {Capture.Value}";
+        public override string ToString() => $"{Capture.Stage} · {Capture.Name} · @{Capture.Index} +{Capture.Length} · {TokenLengthLimit.Length(Capture.Value)} · {Capture.Value}";
     }
 }
