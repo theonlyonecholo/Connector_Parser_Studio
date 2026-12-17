@@ -7,14 +7,14 @@ Build a parser from sample logs, inspect capture groups or structured fields,
 define tokens and event mapping, and test against sample files.
 
 The new application uses **C# / Avalonia / .NET 10**. Its interface and built-in
-help, source comments and documentation are English. Current release: **2.8.9**.
+help, source comments and documentation are English. Current release: **2.9.0**.
 The native interface has been tested on Windows and Ubuntu 26.04 under WSLg.
 macOS targets are available from source but have not been runtime-tested.
 The original WinForms application remains available for Windows, with the same themes,
 font choice, Find/Replace, editor zoom and shared recent files.
 The publication package contains only the C# solution and its supporting files.
 See [release notes](CHANGELOG.md) and the [cross-platform guide](docs/CROSS_PLATFORM.md).
-Ready-to-run 2.8.9 packages for Windows and Linux are in [files/](files/), with `SHA256SUMS-2.8.9.txt` to check them; older versions are on the [Releases page](https://github.com/theonlyonecholo/Connector_Parser_Studio/releases).
+Ready-to-run 2.9.0 packages for Windows and Linux are in [files/](files/), with `SHA256SUMS-2.9.0.txt` to check them; older versions are on the [Releases page](https://github.com/theonlyonecholo/Connector_Parser_Studio/releases).
 
 ## Features
 

@@ -260,7 +260,7 @@ An unmatched group differs from an empty capture. Empty captures show a position
 Options
 - Automatic: refresh after a typing pause. When disabled, press F5.
 - IgnoreCase (i): ignore letter case.
-- Multiline (m): change ^ and $ to work with individual lines; this does not combine logs.
+- Multiline (m): change ^ and $ to work with individual lines; this does not combine logs. When Message has several lines and the regex uses ^ or $, the preview turns Multiline on by itself and says so in the status line, so each line is tested as one event, as the connector does. Untick it to test Message as one text; your choice is kept until another message is loaded.
 - Singleline (s): allow the dot to match newlines.
 - Entire message: require the regex to cover the whole input. Otherwise the preview can find multiple partial matches. File testing always requires the entire message.
 - Trim spaces/tabs: remove spaces and tabs from both ends for the preview; capture positions still refer to the original text.
@@ -614,7 +614,7 @@ Regex engine
 The regex engine is .NET; connector uses Java. Named groups, their numbering, some constructs and Unicode behavior may differ. A local match does not confirm compatibility of every construct. Use Java regex check… to list the differences for your pattern and samples.
 
 Preview limits
-Preview limits: 250,000 message characters, 16,000 regex characters, 1,000 matches and 5,000 capture rows. Total processing time is bounded, and each regex operation has a timeout. Truncated results are not a complete list of captures. Debug shows results, not internal backtracking.
+Preview limits: 250,000 message characters (a longer Message is tested from its start, up to the last complete line within the limit, and the status line says how many lines were tested; Test log file… reads the whole file), 16,000 regex characters, 1,000 matches and 5,000 capture rows. Total processing time is bounded, and each regex operation has a timeout. Truncated results are not a complete list of captures. Debug shows results, not internal backtracking.
 
 Troubleshooting
 1. Check the actual log, spaces, separators and encoding.

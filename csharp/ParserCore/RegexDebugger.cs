@@ -108,6 +108,52 @@ public static class RegexDebugger
         return x;
     }
 
+    /// <summary>
+    /// True when a preview needs the Multiline flag to behave like the connector: the input holds more than one line
+    /// (one event per line, as in a log file) and the pattern anchors with ^ or $, which without the flag only match at
+    /// the start and end of the whole input, so every line but the first or last would be missed.
+    /// </summary>
+    public static bool NeedsMultiline(string pattern, string input)
+    {
+        string body = input.TrimEnd('\r', '\n');
+        if (body.IndexOf('\n') < 0)
+            return false;
+        bool escaped = false, inClass = false;
+        for (int i = 0; i < pattern.Length; i++)
+        {
+            char c = pattern[i];
+            if (escaped)
+                escaped = false;
+            else if (c == '\\')
+                escaped = true;
+            else if (inClass)
+                inClass = c != ']' || pattern[i - 1] == '[' || (pattern[i - 1] == '^' && i >= 2 && pattern[i - 2] == '[');
+            else if (c == '[')
+                inClass = true;
+            else if (c is '^' or '$')
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// The part of a Message that fits the preview limit: the whole input when it fits, otherwise its first
+    /// <see cref="MaxInputLength"/> characters cut after the last complete line, so no event is tested half read.
+    /// Positions in the returned text are positions in the input.
+    /// </summary>
+    public static string LimitInput(string input, out bool cut)
+    {
+        cut = input.Length > MaxInputLength;
+        if (!cut)
+            return input;
+        int lineEnd = input.LastIndexOf('\n', MaxInputLength - 1);
+        int length = lineEnd > 0 ? lineEnd + 1 : MaxInputLength;
+        // Never end between the two halves of a surrogate pair.
+        if (lineEnd <= 0 && char.IsHighSurrogate(input[length - 1]))
+            length--;
+        return input[..length];
+    }
+
     /// <summary>Collects matches and repeated captures; syntax errors and timeouts become diagnostics.</summary>
     /// <remarks>Cancellation propagates to the caller. This is not a Java regex or backtracking simulator.</remarks>
     public static DebugResult Analyze(string pattern, string input, RegexOptions options = RegexOptions.None,

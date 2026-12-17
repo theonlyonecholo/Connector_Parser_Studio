@@ -132,10 +132,10 @@
     "semantic_hash": "950c7c854c55ffe30de213c36b5cfc5a"
   },
   "csharp/ParserCore.Tests/RegexTests.cs": {
-    "mtime": 1796835435.438723,
-    "seen": 1797157010.0202339,
-    "ast_hash": "7ea945e0be82794d3e5771497d34e941",
-    "semantic_hash": "7ea945e0be82794d3e5771497d34e941"
+    "mtime": 1797520965.8903568,
+    "seen": 1797521045.7888412,
+    "ast_hash": "2a973b7a7ea9d53ffcc4709fa0dee4c1",
+    "semantic_hash": ""
   },
   "csharp/ParserCore.Tests/SchemaProfileTests.cs": {
     "mtime": 1797243233.9255793,
@@ -348,10 +348,10 @@
     "semantic_hash": "668d9e9dde80554c7e799cbcac0ac965"
   },
   "csharp/ParserCore/RegexDebugger.cs": {
-    "mtime": 1796835435.539803,
-    "seen": 1797157010.0202591,
-    "ast_hash": "9a28b043e056a7501b05a26e9faa8c2c",
-    "semantic_hash": "9a28b043e056a7501b05a26e9faa8c2c"
+    "mtime": 1797520952.2936952,
+    "seen": 1797521045.7888777,
+    "ast_hash": "439491c6da305ad8766d1f8dd4273f99",
+    "semantic_hash": ""
   },
   "csharp/ParserCore/RegexElementDebugger.cs": {
     "mtime": 1796835435.5418036,
@@ -534,10 +534,10 @@
     "semantic_hash": "d5eee6c28d575a34fa166b1f9b767210"
   },
   "csharp/ParserDesigner.CrossPlatform/MainWindow.cs": {
-    "mtime": 1797255080.7504146,
-    "seen": 1797501288.0204086,
-    "ast_hash": "dd37924204142f7aa79bf157aa63b102",
-    "semantic_hash": "dd37924204142f7aa79bf157aa63b102"
+    "mtime": 1797521001.5764754,
+    "seen": 1797521045.7889051,
+    "ast_hash": "dacaf798c7c1774eeeb675762cab4a27",
+    "semantic_hash": ""
   },
   "csharp/ParserDesigner.CrossPlatform/MappingDialog.cs": {
     "mtime": 1797242865.2710154,
@@ -654,9 +654,9 @@
     "semantic_hash": "6ceab6238e0a25acd7ee4a11c9a5a2fb"
   },
   "csharp/ParserDesigner/HelpTopics.cs": {
-    "mtime": 1797503685.484563,
-    "seen": 1797503700.0304828,
-    "ast_hash": "1c1f66e4437fbe5ebd05dd3dca32d7fe",
+    "mtime": 1797520977.1089635,
+    "seen": 1797521045.7889245,
+    "ast_hash": "8fd55da1d38aaf343b22eadaf49ad68b",
     "semantic_hash": ""
   },
   "csharp/ParserDesigner/HelpUi.cs": {
@@ -864,9 +864,9 @@
     "semantic_hash": "bc62582bf7805626bc1ac4f761723745"
   },
   "CHANGELOG.md": {
-    "mtime": 1797503685.484563,
-    "seen": 1797503700.030514,
-    "ast_hash": "5269f3555298483ae18be9fbbf5e520b",
+    "mtime": 1797520977.1089635,
+    "seen": 1797521045.7889605,
+    "ast_hash": "a0a7ce8ab1d0b4bb7e91b585e1354289",
     "semantic_hash": ""
   },
   "CONTRIBUTING.md": {
@@ -876,9 +876,9 @@
     "semantic_hash": "dd1ec308dce3a26aa03fc028144dcf22"
   },
   "README.md": {
-    "mtime": 1797502641.2294705,
-    "seen": 1797503700.0305154,
-    "ast_hash": "c5cdaa7fbc9ada0b459d983d156dba73",
+    "mtime": 1797504017.534418,
+    "seen": 1797521045.7889624,
+    "ast_hash": "d2db6d5a434a88b8ee44b09ecda47339",
     "semantic_hash": ""
   },
   "docs/ARCHITECTURE.md": {
@@ -900,16 +900,16 @@
     "semantic_hash": "1bb5f1b474810a2e9d05b4df165ef736"
   },
   "docs/CROSS_PLATFORM.md": {
-    "mtime": 1797263469.6287007,
-    "seen": 1797501288.0204737,
-    "ast_hash": "37bb5eae7b3156d1ee21f180c6b7a7dc",
-    "semantic_hash": "37bb5eae7b3156d1ee21f180c6b7a7dc"
+    "mtime": 1797503794.495748,
+    "seen": 1797521045.788966,
+    "ast_hash": "defa558efce3b6597fe112e93afd0331",
+    "semantic_hash": ""
   },
   "docs/CROSS_PLATFORM_DISTRIBUTION.md": {
-    "mtime": 1797237456.341299,
-    "seen": 1797254681.83132,
-    "ast_hash": "a81d5cbd4e3bd1e348857be6e222ae46",
-    "semantic_hash": "a81d5cbd4e3bd1e348857be6e222ae46"
+    "mtime": 1797503794.518765,
+    "seen": 1797521045.788967,
+    "ast_hash": "4b4890a78781e4567eb2cc9a68c1a474",
+    "semantic_hash": ""
   },
   "docs/DEVELOPMENT.md": {
     "mtime": 1797228289.7579527,
@@ -918,10 +918,10 @@
     "semantic_hash": "ab20e03088f15a0ed37ab888f98be65d"
   },
   "docs/DISTRIBUTION.md": {
-    "mtime": 1797239218.2274635,
-    "seen": 1797254681.8313217,
-    "ast_hash": "718528e0899ae50163b7d74a984339c0",
-    "semantic_hash": "718528e0899ae50163b7d74a984339c0"
+    "mtime": 1797503794.5387826,
+    "seen": 1797521045.788968,
+    "ast_hash": "6eb52400287d72d27399d71886daeb97",
+    "semantic_hash": ""
   },
   "docs/EVENT_FIELD_CATALOG.md": {
     "mtime": 1797251960.0936196,
@@ -984,9 +984,9 @@
     "semantic_hash": "5c84980c88b8e700a2ccb73cca6f89ac"
   },
   "docs/USER_GUIDE.md": {
-    "mtime": 1797503685.484563,
-    "seen": 1797503700.0305293,
-    "ast_hash": "37bc3f045c898d3621adfdfc7524ab22",
+    "mtime": 1797520977.1089635,
+    "seen": 1797521045.7889767,
+    "ast_hash": "5d70ab66ac7fb31d9624ae1c86167267",
     "semantic_hash": ""
   },
   "docs/VISUAL_DESIGN.md": {
@@ -1270,5 +1270,11 @@
     "seen": 1797254681.8313155,
     "ast_hash": "45d8f7b8e11b0775c3fa4df4e7c444c7",
     "semantic_hash": "45d8f7b8e11b0775c3fa4df4e7c444c7"
+  },
+  "files/SHA256SUMS-2.8.9.txt": {
+    "mtime": 1797504008.813434,
+    "seen": 1797521045.7889793,
+    "ast_hash": "da64930cdf6445b0d55ef44aa25635e7",
+    "semantic_hash": ""
   }
 }

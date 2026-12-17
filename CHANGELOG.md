@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.9.0 — 2026-12-17
+
+- Turn on Multiline in the regex preview when Message has several lines and the regex uses `^` or `$`. Without it `$` matches only at the end of the whole text, so a log of 100 events showed one match (the last line). The status line and Diagnostics say when this happens; a Multiline click by the user is kept until another message is loaded (RegexDebugger.NeedsMultiline).
+- Preview a Message over 250,000 characters from its start instead of refusing it with "Unable to evaluate the regex": the text up to the last complete line within the limit is tested, and the status line says how many lines that was and points to Test log file… for the whole file (RegexDebugger.LimitInput). Diagnostics no longer prints an empty "Regex error position:" line for errors without a position.
+
 ## 2.8.9 — 2026-12-17
 
 - Fix submessage patterns that capture nothing: Save now writes an empty `fields=` line for them, as connector parsers do. Without the key the connector stopped loading the parser with "Fields for pattern [n] are not defined". Check configuration reports a pattern without a fields key, with the fix (SubmessageConfiguration.MissingFieldsDiagnostics).

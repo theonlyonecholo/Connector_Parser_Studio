@@ -206,12 +206,18 @@ internal sealed partial class MainWindow : Window
         foreach (var check in new[] { automatic, ignoreCase, multiline, singleline, entire, trim })
         {
             check.Margin = new Thickness(0, 0, 16, 0);
-            check.IsCheckedChanged += (_, _) => Invalidate();
+            check.IsCheckedChanged += (_, _) =>
+            {
+                if (!settingMultiline)
+                    Invalidate();
+            };
         }
+        // A Multiline click by the user wins over the automatic choice until another message is loaded.
+        multiline.IsCheckedChanged += (_, _) => multilineChosen |= !settingMultiline && !loading;
         timeout.ValueChanged += (_, _) => Invalidate();
         Ui.Tip(automatic, "Refresh after a typing pause. Turn off to run with F5 only.");
         Ui.Tip(ignoreCase, "Preview flag i; ignores letter case. Not saved to the parser.");
-        Ui.Tip(multiline, "Preview flag m changes ^ and $ boundaries; it does not assemble multiline log events.");
+        Ui.Tip(multiline, "Preview flag m changes ^ and $ boundaries; it does not assemble multiline log events. Turned on automatically when Message has several lines and the regex uses ^ or $; your own choice is kept until another message is loaded.");
         Ui.Tip(singleline, "Preview flag s makes the dot match newlines.");
         Ui.Tip(entire, "Require a whole-input match. File testing always uses whole-event matching.");
         Ui.Tip(trim, "Trim spaces/tabs at both ends for preview; keep original capture positions.");
@@ -465,8 +471,30 @@ internal sealed partial class MainWindow : Window
     {
         messageFile = file;
         messageFileText = text;
+        multilineChosen = false;
         UpdateMessageSource();
     }
+    private bool multilineChosen, settingMultiline;
+    /// <summary>
+    /// Ticks Multiline for a regex preview of a multi-line Message when the regex anchors with ^ or $, so each line is
+    /// tested like the connector tests each event. Skipped once the user has set Multiline themselves for this message.
+    /// </summary>
+    private bool ApplyAutomaticMultiline()
+    {
+        if (multilineChosen || multiline.IsChecked == true || ParserFamily != "Regex" || !RegexDebugger.NeedsMultiline(Pattern.Text, Message.Text))
+            return false;
+        settingMultiline = true;
+        try
+        {
+            multiline.IsChecked = true;
+        }
+        finally
+        {
+            settingMultiline = false;
+        }
+        return true;
+    }
+    private const string AutomaticMultilineNote = " Multiline was turned on: Message has several lines and the regex uses ^ or $, so each line is tested as one event, as the connector does.";
     private void ShowCaretPosition(TextEditor editor, string name)
     {
         if (editor.IsKeyboardFocusWithin)
@@ -617,6 +645,7 @@ internal sealed partial class MainWindow : Window
     {
         debounce.Stop();
         previewCancellation?.Cancel();
+        bool autoMultiline = ApplyAutomaticMultiline();
         previewCancellation = new();
         var cancellation = previewCancellation.Token;
         int current = ++revision;
@@ -874,10 +903,12 @@ internal sealed partial class MainWindow : Window
             }
             DebugResult analyzed;
             ElementDebugResult elementDebug;
+            // A large log file is previewed from its start instead of refused; Test log file… reads all of it.
+            string tested = RegexDebugger.LimitInput(text, out bool inputCut);
             try
             {
-                analyzed = await Task.Run(() => RegexDebugger.Analyze(pattern, text, options, full, trimValue, timeoutMs, cancellation), cancellation);
-                elementDebug = await Task.Run(() => RegexElementDebugger.Analyze(pattern, text, options, full, trimValue, timeoutMs, cancellation), cancellation);
+                analyzed = await Task.Run(() => RegexDebugger.Analyze(pattern, tested, options, full, trimValue, timeoutMs, cancellation), cancellation);
+                elementDebug = await Task.Run(() => RegexElementDebugger.Analyze(pattern, tested, options, full, trimValue, timeoutMs, cancellation), cancellation);
             }
             finally { worker.Release(); }
             if (closing || current != revision || cancellation.IsCancellationRequested)
@@ -915,12 +946,22 @@ internal sealed partial class MainWindow : Window
                 IsTokenValue(row) ? TokenType(regexDoc, row.Group - 1) : null)).ToArray();
             var regexTooLong = OversizedTokenWarnings(analyzed.Rows.Where(IsTokenValue)
                 .Select(r => (regexDoc!.Get($"token[{r.Group - 1}].name") is { Length: > 0 } n ? n : $"group {r.Group}", TokenType(regexDoc, r.Group - 1), (string?)r.Value)));
-            SetStatus((elementDebug.IsPartial ? elementDebug.Summary : analyzed.Status + $" ({analyzed.Milliseconds:F1} ms)") + OversizedStatus(regexTooLong),
-                analyzed.Error is not null ? "error" : analyzed.Matches.Count > 0 && regexTooLong.Count == 0 ? "ok" : "warn");
+            if (autoMultiline)
+                diagnostics += AutomaticMultilineNote.TrimStart() + " Untick Multiline to test the Message as one text.\n";
+            string cutNote = "";
+            if (inputCut)
+            {
+                int LineCount(string s) => s.TrimEnd('\r', '\n').Count(c => c == '\n') + 1;
+                cutNote = $" Preview tested the first {LineCount(tested):N0} of {LineCount(text):N0} lines ({RegexDebugger.MaxInputLength:N0}-character limit); Test log file… reads the whole file.";
+                diagnostics += cutNote.TrimStart() + "\n";
+            }
+            SetStatus((elementDebug.IsPartial ? elementDebug.Summary : analyzed.Status + $" ({analyzed.Milliseconds:F1} ms)") + OversizedStatus(regexTooLong)
+                + cutNote + (autoMultiline ? AutomaticMultilineNote : ""),
+                analyzed.Error is not null ? "error" : analyzed.Matches.Count > 0 && regexTooLong.Count == 0 && !inputCut ? "ok" : "warn");
             foreach (string w in regexTooLong)
                 diagnostics += "Warning: " + w + "\n";
             if (analyzed.Error is not null)
-                diagnostics += analyzed.Error + $"\nRegex error position: {analyzed.ErrorOffset}\n";
+                diagnostics += analyzed.Error + (analyzed.ErrorOffset is { } errorOffset ? $"\nRegex error position: {errorOffset}" : "") + "\n";
             if (regexDoc is not null)
             {
                 diagnostics += string.Join("\n", ParserInspection.Inspect(source, inspectionName).Diagnostics) + "\n";

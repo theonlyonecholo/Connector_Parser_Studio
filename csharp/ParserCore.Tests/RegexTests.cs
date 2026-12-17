@@ -38,6 +38,24 @@ public static partial class CoreSuite
             Check(RegexDebugger.Analyze("^b", "a\nb", RegexOptions.Multiline).Matches.Single().Index == 2);
             Check(RegexDebugger.Analyze("a.b", "a\nb", RegexOptions.Singleline).Matches.Count == 1);
         });
+        Test("Regex: Multiline is needed for several lines and an anchor outside a character class", () =>
+        {
+            Check(RegexDebugger.NeedsMultiline(@"(\w+)\s+(\d+)\s*$", "a 1\nb 2\n"));
+            Check(RegexDebugger.NeedsMultiline(@"^(\w+)", "a\r\nb"));
+            Check(!RegexDebugger.NeedsMultiline(@"(\w+)\s*$", "a 1\n"));
+            Check(!RegexDebugger.NeedsMultiline(@"(\w+)\s+(\d+)", "a 1\nb 2"));
+            Check(!RegexDebugger.NeedsMultiline(@"price \$([^^\]$]+)", "a\nb"));
+        });
+        Test("Regex: a Message over the preview limit is cut after its last complete line", () =>
+        {
+            string line = new string('x', 999) + "\n";
+            string big = string.Concat(Enumerable.Repeat(line, RegexDebugger.MaxInputLength / line.Length + 5));
+            string part = RegexDebugger.LimitInput(big, out bool cut);
+            Check(cut && part.Length <= RegexDebugger.MaxInputLength && part.EndsWith('\n') && big.StartsWith(part));
+            Check(RegexDebugger.Analyze(@"^x+$", part, RegexOptions.Multiline).Error is null);
+            Check(RegexDebugger.LimitInput("short\nlog", out bool small) == "short\nlog" && !small);
+            Check(RegexDebugger.LimitInput(new string('y', RegexDebugger.MaxInputLength + 10), out _).Length == RegexDebugger.MaxInputLength);
+        });
         Test("Regex: invalid syntax returns diagnostic and no stale spans", () =>
         {
             var r = RegexDebugger.Analyze("(", "text");
