@@ -4,6 +4,10 @@ The application uses documented configuration keys, file suffixes and field
 names to read and write compatible configuration files. Local previews model
 selected documented behavior. Check final results in the intended environment.
 
+Connector Parser Studio is an independent project, not affiliated with, endorsed by or
+sponsored by OpenText. Product names such as ArcSight, SmartConnector and FlexConnector
+are used only to identify compatible products and may be trademarks of their owners.
+
 - [Public connector development guide, July 2024](https://www.microfocus.com/documentation/arcsight/arcsight-smartconnectors-25.1/pdfdoc/flexconn_devguide/flexconn_devguide.pdf)
 - [Public event format reference, Version 27](https://www.microfocus.com/documentation/arcsight/arcsight-smartconnectors-24.2/pdfdoc/cef-implementation-standard/cef-implementation-standard.pdf)
 - [Public reference for submessage routing](https://www.microfocus.com/documentation/arcsight/arcsight-smartconnectors-8.4/flexconn_devguide/Content/convertFlex/Sub_Messages.htm)

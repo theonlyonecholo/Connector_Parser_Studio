@@ -134,6 +134,16 @@ pivots are not previewed.
 Arbitrary undocumented operations, `RegexToken` token-type conversions and
 connector-specific transport features remain outside local preview scope. Validate saved parsers in the target connector before use.
 
+## Independence and trademarks
+
+Connector Parser Studio is an independent project. It is not affiliated with, endorsed by
+or sponsored by OpenText. ArcSight, SmartConnector and FlexConnector may be trademarks of
+OpenText or its affiliates, and other product names are trademarks of their respective
+owners. These names are used only to identify the products and file formats the tool
+works with. The repository contains no OpenText parsers, sample data or documentation
+text: examples and tests are original, and the [references](docs/REFERENCES.md) link to
+the public guides.
+
 ## Documentation
 
 - [Supported parser formats & extra-processor chaining](docs/PARSER_FORMATS.md)
