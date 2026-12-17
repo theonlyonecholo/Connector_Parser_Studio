@@ -2,7 +2,7 @@
 
 For the new Avalonia 2.0 edition, see the [cross-platform guide](CROSS_PLATFORM.md).
 
-This edition shares the solution version (**2.8.6**, set once in `csharp/Directory.Build.props`)
+This edition shares the solution version (**2.8.8**, set once in `csharp/Directory.Build.props`)
 and includes an English interface, tooltips and offline help.
 
 Start `ConnectorParserStudio.Windows.exe` from this directory. Keep these files together:
@@ -18,6 +18,14 @@ Desktop Runtime**. The SDK is not needed to run it. The .NET runtime itself is n
 included. If Windows reports a missing runtime, install that runtime before starting.
 No PDF, external parser file or package installation is required
 to start the application. Use the repository's `examples` for sample logs/parsers.
+
+**View** chooses Light, Dark or System theme and the interface and editor fonts
+(**Fonts and theme…**); Ctrl+F / Ctrl+H find and replace in any editor, and Ctrl+mouse
+wheel, Ctrl+plus, Ctrl+minus and Ctrl+0 resize the editors. **File → Recent files**
+reopens parsers and message files. These choices are saved per user in
+`%LOCALAPPDATA%\ConnectorParserStudio` (`appearance-windows.properties`, and
+`recent-files.properties`, which the cross-platform edition shares) and survive
+installing a newer version.
 
 `SHA256SUMS.txt` records the packaged application file hashes. When distributing,
 copy or ZIP the whole application directory, not just the EXE. For a GitHub Release,

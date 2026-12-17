@@ -1,4 +1,4 @@
-# Cross-platform desktop edition — 2.8.7
+# Cross-platform desktop edition — 2.8.8
 
 This edition uses C# / .NET 10, Avalonia 12.1.4 and AvaloniaEdit 12.0.0.
 Both regex editors include a persistent local [regex preset library](REGEX_PRESETS.md)
@@ -108,10 +108,15 @@ The release was checked on Windows and Ubuntu 26.04 LTS x64 under WSLg.
 Tests exercise real native controls: group highlighting, 100-step undo/redo,
 searchable help, token snippets/formats, JSON and structured token editors,
 mapping/severity export, submessage editing, batch routing, filters, selection
-retention and stale progress handling.
+retention and stale progress handling, two-way token navigation, editor and list
+copy menus, Find/Replace, Diagnostics line jumps, the caret position, message file
+names, Reload message, recent files, remembered pane proportions and the
+minimum-window pane layout. Settings files are redirected to temporary paths, so
+test runs never change the user's theme, recent files or layout.
 The core regressions cover parser semantics across all six parser families,
 dotted XML node paths, chained and conditional extra processors (including the NT
-subparser and regex/range/expression map files), schema profiles, Java regex checks, severity normalization, multiline and
+subparser and regex/range/expression map files), token-less database parsers,
+includes and dependencies named from the parser root, schema profiles, the 4,000-character String token limit, Java regex checks, severity normalization, multiline and
 line-filter rules, file round trips, configuration checks and regex-element
 instrumentation. See [Parser formats](PARSER_FORMATS.md) and
 [Parser assistance](PARSER_ASSISTANCE.md) for the workflows.
@@ -123,8 +128,11 @@ are not automated by the regression executable.
 - The wrapping toolbar groups its actions under File, Parser and Testing captions.
   Choose **Parser → Open parser…** for configurations and **File → Load message…**
   for sample data.
-  The header selects the theme (Light, Dark, System) and density (Comfortable,
-  Compact); the choice applies immediately and is saved per user.
+  The header selects the theme (Light, Dark, System), and **Fonts…** chooses the
+  interface and text-editor fonts and sizes; control heights follow the interface
+  font size. Choices apply immediately and are saved per user in
+  `appearance.properties` (`%LOCALAPPDATA%\ConnectorParserStudio` on Windows,
+  `~/.local/share/ConnectorParserStudio` on Linux), so the next start uses them.
 - **Java regex check…** (regex mode) compares the working regex in .NET and
   java.util.regex for the events in **Message**.
 - **Event preview / tests…** shows a searchable field table with schema checks
@@ -133,7 +141,39 @@ are not automated by the regression executable.
   a field/token row or moving the caret onto a `token[n].*`, `event.*`,
   `conditionalmap.*` or `submessage.*token` line in **Configuration .properties**
   highlights that token in **Message** and scrolls straight to its wrapped line
-  and column. Long regexes wrap without inserting newlines.
+  and column. In the other direction, clicking inside a highlighted value in
+  **Message** (or moving the caret there) selects the matching token or capture
+  row, names it with its length in the status line and leaves the caret where it
+  was. The innermost value wins, so a token inside a selected entire match or
+  object is still reachable. A caret outside every value clears the selection and
+  restores the analysis status; the token status never hides a warning or error
+  tone. Caret moves made by the application (element stepping, event navigation,
+  row selection) do not change the selected row. Long regexes wrap without
+  inserting newlines.
+- Token and capture rows show each value's length. A String value over 4,000
+  characters (the ArcSight ESM and Logger destination limit) is marked with ⚠ and
+  reported in the status line and **Diagnostics**; **Test log file** counts affected
+  events, names the tokens in its hints and offers a *Tokens over 4,000 characters* filter.
+- Message, the working pattern and the lower work area share the window height in
+  proportion. Splitters resize them, every pane keeps a minimum height so nothing is
+  pushed out of view, double-clicking a splitter restores the default layout, and
+  the proportions are remembered between sessions.
+- `.properties` editors show line numbers, and the status row shows the focused
+  editor's caret line and column. Double-click a **Diagnostics** line that cites a
+  configuration line (`Line 12 · …`, duplicate-key `lines 4, 9`, a load error) to
+  select it in `Configuration .properties`; lines citing Message input do not jump.
+- Right-click any editor (Message, pattern, `Configuration .properties`, **Diagnostics**)
+  for Find… (Ctrl+F), Replace… (Ctrl+H, editable text only), Copy, Copy all and
+  Select all (Cut and Paste where editable), plus Zoom in / Zoom out / Reset zoom;
+  Ctrl+mouse wheel, Ctrl+plus, Ctrl+minus and Ctrl+0 resize every editor and save
+  the size. In the token and field lists Ctrl+C
+  copies the selected row; right-click for *Copy value* (full value) or *Copy all rows*.
+- After **Load message…** the title bar shows `Message: <file>` and the Message label
+  names the file (full path in its tooltip); `(edited)` appears once Message differs
+  from the loaded file. **Reload message** reads the file again.
+- **Recent…** (File group) reopens one of the last ten parsers or ten message files.
+- See the help topic *Cross-platform workbench: editors, files and layout* (also in
+  the [user guide](USER_GUIDE.md)) for details.
 - **Tokens** includes captured-text snippets, a type selector and a format builder.
 - **Submessages** uses a list of collapsible definitions and indented patterns.
   Select a definition to edit its ID; select a pattern to edit its regex and
@@ -164,11 +204,13 @@ Platform packaging does not change the `.properties` format.
 | File | Responsibility |
 |---|---|
 | `Program.cs` | Platform detection, Fluent theme and application lifecycle |
-| `Appearance.cs` | Light/dark theme resources, comfortable/compact density styles and the saved appearance choice |
+| `Appearance.cs` | Light/dark theme resources, font resources, control sizes that follow the interface font size, and the saved appearance choice |
+| `FontsDialog.cs` | Interface and text-editor font and size, previewed live; Save keeps them per user |
 | `Ui.cs` | Shared layouts, DPI-aware screen working-area clamping, Esc dialog close, tooltips, dialogs, editors and capture background painter |
 | `MainWindow.cs` | Session state, layout, resizable panes, format-aware controls and multi-format preview |
 | `MainWindow.Highlighting.cs` | Message painting, capture/token highlighting and caret-driven navigation |
 | `MainWindow.Commands.cs` | File, template, pattern synchronisation and dialog commands |
+| `PaneLayout.cs` | Remembered main-window pane proportions (`layout.properties`); the recent files list is `ParserCore.RecentFiles`, shared with WinForms |
 | `NewParserDialog.cs` | Starter template picker for regex, JSON, delimited, key-value, XML and database parsers |
 | `TokensDialog.cs` | Regex token draft, asynchronous snippets and Java format builder |
 | `JsonTokensDialog.cs` | JSON `trigger.node.location`, leaf discovery and live sample extraction |
@@ -181,7 +223,7 @@ Platform packaging does not change the `.properties` format.
 | `CategoryMapDialog.cs` | Structured category CSV editor and vocabulary dictionary management |
 | `EventPreviewDialog.cs` | Offline event pipeline evaluation, searchable field table with schema checks, dependency checks and expected-event JSON tests |
 | `BatchWindow.cs` | Bounded log/record loading, summary testing, parser quality hints and detailed selected-entry evaluation |
-| `HelpDialog.cs` | Searchable offline help; topic text is shared with WinForms |
+| `HelpDialog.cs` | Searchable offline help; topic text is shared with WinForms; the title is drawn larger and section headings in bold |
 | `ParserDesigner.CrossPlatform.Tests` | Native UI regression executable, icon/layout audits and screenshots |
 
 All files above are under `csharp/ParserDesigner.CrossPlatform` unless noted.
@@ -198,10 +240,25 @@ the applications; SHA-256 manifests are generated after copying the files.
 Runtime updates require republishing the self-contained applications. If code
 signing is added, sign before generating the final manifests and release archives.
 
+The script then runs `scripts/make-archives.cs` (`dotnet run --file`, no other tools
+needed). It writes `Connector-Parser-Studio-<version>-win-x64.zip`,
+`Connector-Parser-Studio-<version>-linux-x64.tar.gz` and `SHA256SUMS-<version>.txt` next
+to the release folder. Each archive has one top folder; tar entries are `root:root`, with
+mode 755 for folders, the application binary and the launcher, 644 otherwise. Pass
+`-NoArchives` to skip this step, or run the tool on its own:
+`dotnet run --file scripts/make-archives.cs -- GitHub-Ready/Connector-Parser-Studio-<version>`.
+
 On Linux and macOS the application uses its bundled fonts from
 `ParserDesigner.CrossPlatform/Assets/Fonts`: Selawik, Microsoft's open Segoe UI-compatible
 font, for the interface and Cascadia Mono for editors. Both are SIL OFL 1.1; their notices
 are in `docs/licenses`. Windows keeps Segoe UI and Cascadia Mono/Consolas from the system.
+The font lists show the fonts the Linux system has installed (fontconfig), which under a
+fresh WSL Ubuntu is about a dozen families. Under WSL, three pasted lines make the Windows
+fonts available: `mkdir -p ~/.config/fontconfig`, then
+`echo '<fontconfig><dir>/mnt/c/Windows/Fonts</dir></fontconfig>' > ~/.config/fontconfig/fonts.conf`,
+then `fc-cache -f`; on Linux, install font packages (`fonts-noto`, `fonts-liberation`, …) or copy
+`.ttf`/`.otf` files to `~/.local/share/fonts` and run `fc-cache -f`. Restart the application
+afterwards. The help topic "Appearance: theme, fonts and command groups" gives the steps.
 WSLg does not pass the Windows display scale to Linux apps, so under WSL the application
 reads it itself (`AppliedDPI` in the Windows registry, through `reg.exe` interop) and
 renders at the same scale as the Windows build (`WslDisplayScale.cs`). An explicitly set

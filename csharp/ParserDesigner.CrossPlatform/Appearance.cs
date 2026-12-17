@@ -1,4 +1,6 @@
+using System.Globalization;
 using Avalonia;
+using Avalonia.Controls.Documents;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
@@ -11,14 +13,19 @@ internal enum ThemeChoice
 {
     Light, Dark, System
 }
-internal enum DensityChoice
-{
-    Comfortable, Compact
-}
-internal sealed record AppearanceSettings(ThemeChoice Theme = ThemeChoice.Light, DensityChoice Density = DensityChoice.Comfortable);
+/// <summary>
+/// Saved look of the application. An empty font name means the built-in default (Segoe UI or Selawik for the interface,
+/// Cascadia Mono for the editors); sizes are in device-independent pixels.
+/// </summary>
+internal sealed record AppearanceSettings(
+    ThemeChoice Theme = ThemeChoice.Light,
+    string UiFont = "",
+    double UiFontSize = Appearance.DefaultUiFontSize,
+    string EditorFont = "",
+    double EditorFontSize = Appearance.DefaultEditorFontSize);
 
 /// <summary>
-/// Light/dark colors as theme resources and comfortable/compact control sizes as swappable styles.
+/// Light/dark colors as theme resources, plus fonts and control sizes that follow the chosen interface font size.
 /// Controls bind to the resource keys below, so a change applies to open windows immediately.
 /// </summary>
 internal static class Appearance
@@ -39,6 +46,17 @@ internal static class Appearance
     public const string OkText = "PdOkText";
     public const string IconStroke = "PdIconStroke";
     public const string SectionText = "PdSectionText";
+
+    // Font resources. The two Fluent keys size and name the font of every standard control and window;
+    // the editor keys drive the Message, pattern, configuration and other text editors.
+    public const string UiFontSizeKey = "ControlContentThemeFontSize";
+    public const string UiFontFamilyKey = "ContentControlThemeFontFamily";
+    public const string ToolTipFontSizeKey = "ToolTipContentThemeFontSize";
+    public const string EditorFontSizeKey = "PdEditorFontSize";
+    public const string EditorFontFamilyKey = "PdEditorFontFamily";
+    public const double DefaultUiFontSize = 14, MinUiFontSize = 9, MaxUiFontSize = 24;
+    public const double DefaultEditorFontSize = 14, MinEditorFontSize = 8, MaxEditorFontSize = 32;
+    private const int MaxFontNameLength = 120;
 
     // Text on capture highlights stays dark: the pastel backgrounds are the same in both themes.
     public static readonly IBrush HighlightText = Brush.Parse("#111827");
@@ -63,7 +81,7 @@ internal static class Appearance
         (SectionText, "#4a5a70", "#93a7bf")
     ];
 
-    private static Styles? activeDensity;
+    private static Styles? activeSizing;
     public static AppearanceSettings Current { get; private set; } = new();
     public static string SettingsPath { get; set; } = Ui.LocalDataPath("appearance.properties");
 
@@ -90,10 +108,15 @@ internal static class Appearance
             ThemeChoice.System => ThemeVariant.Default,
             _ => ThemeVariant.Light
         };
-        if (activeDensity is not null)
-            app.Styles.Remove(activeDensity);
-        activeDensity = DensityStyles(settings.Density);
-        app.Styles.Add(activeDensity);
+        if (activeSizing is not null)
+            app.Styles.Remove(activeSizing);
+        activeSizing = SizingStyles(settings.UiFontSize);
+        app.Styles.Add(activeSizing);
+        app.Resources[UiFontSizeKey] = settings.UiFontSize;
+        app.Resources[ToolTipFontSizeKey] = Math.Round(settings.UiFontSize * 12 / DefaultUiFontSize, 1);
+        app.Resources[UiFontFamilyKey] = settings.UiFont.Length == 0 ? FontFamily.Default : Family(settings.UiFont);
+        app.Resources[EditorFontSizeKey] = settings.EditorFontSize;
+        app.Resources[EditorFontFamilyKey] = settings.EditorFont.Length == 0 ? Ui.Mono : Family(settings.EditorFont);
         Current = settings;
     }
 
@@ -112,6 +135,21 @@ internal static class Appearance
         }
     }
 
+    /// <summary>
+    /// Makes every text editor one pixel larger (+1) or smaller (-1), or resets them to the default size (0), within the
+    /// editor size limits, and saves the result. Returns a problem message when the size could not be saved.
+    /// </summary>
+    public static string? ZoomEditors(Application app, int step)
+    {
+        double size = step == 0
+            ? DefaultEditorFontSize
+            : CleanSize(Math.Round(Current.EditorFontSize) + Math.Sign(step), MinEditorFontSize, MaxEditorFontSize, DefaultEditorFontSize);
+        return size == Current.EditorFontSize ? null : Change(app, Current with
+        {
+            EditorFontSize = size
+        });
+    }
+
     public static void Use(AvaloniaObject target, AvaloniaProperty property, string key)
     {
         if (target is Control control)
@@ -120,6 +158,42 @@ internal static class Appearance
 
     public static IDisposable Track(Control control, AvaloniaProperty property, string key) =>
         control.Bind(property, control.GetResourceObservable(key));
+
+    /// <summary>
+    /// Keeps a hard-coded text size (designed for the default 14 px interface font) in proportion to the chosen
+    /// interface font size, so headings and small captions grow and shrink with everything else.
+    /// </summary>
+    public static T ScaleFont<T>(T control, double designSize) where T : Control
+    {
+        control.Bind(TextElement.FontSizeProperty, control.GetResourceObservable(UiFontSizeKey,
+            value => value is double size ? Math.Round(designSize * size / DefaultUiFontSize, 1) : designSize));
+        return control;
+    }
+
+    /// <summary>Text editors follow the editor font family and size.</summary>
+    public static void UseEditorFont(Control control)
+    {
+        control.Bind(TextElement.FontFamilyProperty, control.GetResourceObservable(EditorFontFamilyKey));
+        control.Bind(TextElement.FontSizeProperty, control.GetResourceObservable(EditorFontSizeKey));
+    }
+
+    /// <summary>
+    /// A font by name. Off Windows, Selawik and Cascadia Mono resolve to the copies bundled with the application;
+    /// a name that is not installed falls back to the platform default when text is drawn.
+    /// </summary>
+    public static FontFamily Family(string name) =>
+        !OperatingSystem.IsWindows() && name is "Selawik" or "Cascadia Mono"
+            ? new FontFamily(Program.BundledFonts + "#" + name)
+            : new FontFamily(name);
+
+    internal static string CleanFontName(string? name)
+    {
+        string value = (name ?? "").Trim();
+        return value.Length > MaxFontNameLength || value.Any(c => char.IsControl(c) || c is '#' or ',') ? "" : value;
+    }
+
+    internal static double CleanSize(double size, double min, double max, double fallback) =>
+        double.IsFinite(size) ? Math.Round(Math.Clamp(size, min, max), 1) : fallback;
 
     internal static AppearanceSettings Load(string path)
     {
@@ -150,10 +224,26 @@ internal static class Appearance
                 {
                     Theme = theme
                 };
-            else if (key == "density" && Enum.TryParse(value, true, out DensityChoice density) && Enum.IsDefined(density))
+            // "density" (Comfortable/Compact, before 2.8.8) is ignored: control sizes now follow the font size.
+            else if (key == "uiFont")
                 settings = settings with
                 {
-                    Density = density
+                    UiFont = CleanFontName(value)
+                };
+            else if (key == "editorFont")
+                settings = settings with
+                {
+                    EditorFont = CleanFontName(value)
+                };
+            else if (key == "uiFontSize" && double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double uiSize))
+                settings = settings with
+                {
+                    UiFontSize = CleanSize(uiSize, MinUiFontSize, MaxUiFontSize, DefaultUiFontSize)
+                };
+            else if (key == "editorFontSize" && double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double editorSize))
+                settings = settings with
+                {
+                    EditorFontSize = CleanSize(editorSize, MinEditorFontSize, MaxEditorFontSize, DefaultEditorFontSize)
                 };
         }
         return settings;
@@ -162,28 +252,28 @@ internal static class Appearance
     internal static void Save(string path, AppearanceSettings settings)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        string temp = path + ".tmp";
-        File.WriteAllText(temp, $"theme={settings.Theme}\ndensity={settings.Density}\n");
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        File.WriteAllText(temp, string.Create(CultureInfo.InvariantCulture,
+            $"theme={settings.Theme}\nuiFont={CleanFontName(settings.UiFont)}\nuiFontSize={settings.UiFontSize}\n" +
+            $"editorFont={CleanFontName(settings.EditorFont)}\neditorFontSize={settings.EditorFontSize}\n"));
         File.Move(temp, path, true);
     }
 
-    private static Styles DensityStyles(DensityChoice density)
+    /// <summary>
+    /// Control heights and padding in proportion to the interface font size: at the default 14 px, commands and fields
+    /// are 30 px high; smaller text gives tighter controls, larger text roomier ones.
+    /// </summary>
+    internal static Styles SizingStyles(double uiFontSize)
     {
-        // Comfortable keeps the original sizes; compact tightens controls, list rows and tabs.
-        if (density == DensityChoice.Comfortable)
-            return
-            [
-                MakeStyle(s => s.OfType<Button>().Class("action"), (Layoutable.MinHeightProperty, 34d)),
-                MakeStyle(s => s.OfType<TextBox>().Class("field"), (Layoutable.MinHeightProperty, 34d), (TemplatedControl.PaddingProperty, new Thickness(8, 5))),
-                MakeStyle(s => s.OfType<ComboBox>(), (Layoutable.MinHeightProperty, 34d))
-            ];
+        double f = uiFontSize / DefaultUiFontSize;
+        double S(double value) => Math.Round(value * f, 1);
         return
         [
-            MakeStyle(s => s.OfType<Button>().Class("action"), (Layoutable.MinHeightProperty, 27d), (TemplatedControl.PaddingProperty, new Thickness(7, 2))),
-            MakeStyle(s => s.OfType<TextBox>().Class("field"), (Layoutable.MinHeightProperty, 27d), (TemplatedControl.PaddingProperty, new Thickness(6, 2))),
-            MakeStyle(s => s.OfType<ComboBox>(), (Layoutable.MinHeightProperty, 27d), (TemplatedControl.PaddingProperty, new Thickness(8, 2, 0, 2))),
-            MakeStyle(s => s.OfType<ListBoxItem>(), (TemplatedControl.PaddingProperty, new Thickness(8, 3))),
-            MakeStyle(s => s.OfType<TabItem>(), (Layoutable.MinHeightProperty, 32d), (TemplatedControl.PaddingProperty, new Thickness(10, 0)))
+            MakeStyle(s => s.OfType<Button>().Class("action"), (Layoutable.MinHeightProperty, S(30)), (TemplatedControl.PaddingProperty, new Thickness(S(8), S(3)))),
+            MakeStyle(s => s.OfType<TextBox>().Class("field"), (Layoutable.MinHeightProperty, S(30)), (TemplatedControl.PaddingProperty, new Thickness(S(7), S(3)))),
+            MakeStyle(s => s.OfType<ComboBox>(), (Layoutable.MinHeightProperty, S(30)), (TemplatedControl.PaddingProperty, new Thickness(S(9), S(3), 0, S(3)))),
+            MakeStyle(s => s.OfType<ListBoxItem>(), (TemplatedControl.PaddingProperty, new Thickness(S(8), S(4)))),
+            MakeStyle(s => s.OfType<TabItem>(), (Layoutable.MinHeightProperty, S(36)), (TemplatedControl.PaddingProperty, new Thickness(S(10), 0)))
         ];
     }
 

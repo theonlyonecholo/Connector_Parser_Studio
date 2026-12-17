@@ -37,7 +37,9 @@ public static class SchemaValidator
             var rule = profile.Rule(field);
             if (rule is null)
             {
-                issues.Add(new(field, "Warning", $"Not defined in profile '{profile.Name}'; the destination may drop it."));
+                string? suggestion = EventMapping.SuggestField(field, profile.Fields.Select(f => f.Field));
+                issues.Add(new(field, "Warning", $"Not defined in profile '{profile.Name}'; the destination may drop it." +
+                    (suggestion is null ? "" : " " + suggestion)));
                 continue;
             }
             if (EventMapping.IsConsumerOnly(field))

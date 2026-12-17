@@ -93,6 +93,40 @@ claims. Merely displaying an expression is not executing it.
 - New text field: use the undo-aware control when editable; reset history at document
   or tree-node boundaries, not after every user change.
 
+## Code knowledge graph (optional)
+
+The repository can carry a [graphify](https://github.com/safishamsi/graphify)
+knowledge graph of the code and documentation, for navigation and for AI coding
+assistants. It is optional: no build, test or package step reads it.
+
+- Only `graphify-out/graph.json` and `graphify-out/GRAPH_REPORT.md` are committed.
+  `.gitignore` keeps the extraction cache, `graph.html` and run state local.
+- `.graphifyignore` (gitignore syntax) leaves out NuGet `packages.lock.json` files,
+  third-party license and font notice texts, and `scripts/packaged-examples.txt`.
+  These add package-version and notice nodes that hide the project structure.
+- After changing code, `graphify update .` refreshes the code part of the graph
+  (no model cost). Rebuilding after documentation or screenshot changes re-extracts
+  those files with a model.
+- Documentation extraction writes C# references without the namespace segment
+  (`csharp_parsercore_tokenlengthlimit_tokenlengthlimit`), while the C# extractor
+  emits `csharp_parsercore_tokenlengthlimit_parsercore_tokenlengthlimit`. Unmatched
+  references silently drop documentation-to-code links, and a document that names a
+  class can add a duplicate node for it. After any rebuild that re-extracts
+  documentation, run
+  `"$(cat graphify-out/.graphify_python)" tools/graphify/remap_semantic_ids.py`
+  from the repository root, then rebuild with `--force` (served from cache). It
+  points references at the real code nodes, removes the duplicates, and reports
+  references it cannot match. A document node labelled exactly as a code type
+  (`PropertiesDocument`) is folded into that type when the name is multi-word
+  CamelCase and only one code node carries it. Add `--dry-run` to list the
+  mapping without changing the cache. Re-extracting a document can also rename its nodes
+  while other documents still cite the old names; add such renames to `MANUAL`
+  in the script. References into the excluded notice files are expected to stay
+  unmatched.
+- File names containing `token` followed by a separator are skipped as possible
+  secrets, so a screenshot named `token-snippets.png` is never extracted; give
+  such assets a suffix (`token-snippets-windows.png`).
+
 ## Release preparation
 
 Run verification, inspect UI screenshots and test representative saved parsers in

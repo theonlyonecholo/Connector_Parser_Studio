@@ -11,7 +11,7 @@ function Test-PackageSourceFile([string]$RelativePath) {
             'csharp/ParserDesigner.CrossPlatform/Assets/app-icon.svg'
         ) -or $path -match '^csharp/ParserDesigner\.CrossPlatform/Assets/Fonts/(CascadiaMono-(Bold|Regular)\.ttf|selawk(b|l|sb|sl)?\.ttf|(CascadiaMono|Selawik)-OFL\.txt)$'
     }
-    if ($path.StartsWith('scripts/')) { return [IO.Path]::GetExtension($path) -in @('.ps1', '.sh', '.py') -or $path -eq 'scripts/packaged-examples.txt' }
+    if ($path.StartsWith('scripts/')) { return [IO.Path]::GetExtension($path) -in @('.ps1', '.sh', '.py', '.cs') -or $path -eq 'scripts/packaged-examples.txt' }
     if ($path.StartsWith('.github/')) { return $path -eq '.github/workflows/ci.yml' }
     if ($path.StartsWith('csharp/')) {
         return [IO.Path]::GetExtension($path) -in @('.cs', '.csproj', '.props', '.slnx', '.config') -or $path.EndsWith('/packages.lock.json')

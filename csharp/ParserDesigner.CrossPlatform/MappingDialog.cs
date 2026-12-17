@@ -191,13 +191,14 @@ internal sealed class MappingDialog : Window
                             values[token.Name] = token.Value ?? "";
                     previewStatus = jsonResult.Error ?? (jsonResult.Success ? "No extracted JSON token with this name" : jsonResult.Status);
                 }
-                else if (family is "Delimited" or "Key-value" or "XML" or "Database")
+                else if (family is "Delimited" or "Key-value" or "XML" or "Database" or "SNMP")
                 {
                     StructuredEvaluationResult structuredResult = await Task.Run(() => family switch
                     {
                         "Delimited" => new DelimitedParserEvaluator(source).Evaluate(sample, previewCancellation.Token),
                         "Key-value" => new KeyValueParserEvaluator(source).Evaluate(sample, previewCancellation.Token),
                         "XML" => new XmlParserEvaluator(source).Evaluate(sample, previewCancellation.Token),
+                        "SNMP" => new SnmpTrapParserEvaluator(source).Evaluate(sample, previewCancellation.Token),
                         _ => new DatabaseParserEvaluator(source).Evaluate(sample, previewCancellation.Token)
                     }, previewCancellation.Token);
                     if (closed || previewCancellation.IsCancellationRequested)

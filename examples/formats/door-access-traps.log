@@ -1,0 +1,54 @@
+Received SNMPv1 trap
+    Port : 162
+    Generating Agent : 192.0.2.40
+    Sending Agent : 192.0.2.40
+    Enterprise OID : 1.3.6.1.4.1.32473.2
+    Trap Type : 6
+    Var Binds:6
+VarBind #0
+    1.3.6.1.4.1.32473.2.1.1.0
+    StringValue: dc-north-01
+    Type: ASN_OCTSTR
+    Value: [B@1a2b3c
+VarBind #1
+    1.3.6.1.4.1.32473.2.1.2.0
+    StringValue: Lab entrance B
+    Type: ASN_OCTSTR
+    Value: [B@1a2b3d
+VarBind #2
+    1.3.6.1.4.1.32473.2.1.3.0
+    StringValue: alice
+    Type: ASN_OCTSTR
+    Value: [B@1a2b3e
+VarBind #3
+    1.3.6.1.4.1.32473.2.1.4.0
+    StringValue: denied
+    Type: ASN_OCTSTR
+    Value: [B@1a2b3f
+VarBind #4
+    1.3.6.1.4.1.32473.2.1.5.0
+    StringValue: 198.51.100.17
+    Type: ASN_IPADDRESS
+    Value: 198.51.100.17
+VarBind #5
+    1.3.6.1.4.1.32473.2.1.6.0
+    StringValue: 2026-12-14 08:02:11
+    Type: ASN_OCTSTR
+    Value: [B@1a2b40
+
+Received SNMPv1 trap
+    Generating Agent : 192.0.2.41
+    Trap Type : 1
+    Var Binds:1
+VarBind #0
+    1.3.6.1.2.1.1.3.0
+    StringValue: 12345
+    Type: ASN_TIMETICKS
+    Value: 12345
+
+.1.3.6.1.4.1.32473.2.1.1.0 = STRING: "dc-south-02"
+.1.3.6.1.4.1.32473.2.1.2.0 = STRING: "Loading dock"
+.1.3.6.1.4.1.32473.2.1.3.0 = STRING: "bob"
+.1.3.6.1.4.1.32473.2.1.4.0 = STRING: "granted"
+.1.3.6.1.4.1.32473.2.1.5.0 = IpAddress: 203.0.113.9
+.1.3.6.1.4.1.32473.2.1.6.0 = STRING: "2026-12-14 08:05:40"

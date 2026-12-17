@@ -81,8 +81,10 @@ internal sealed partial class MainWindow
             Ui.Reset(Source, template.Source);
             Ui.Reset(Pattern, ReadWorkingPatternFromDoc(doc, template.Family));
             Ui.Reset(Message, template.SampleMessage);
+            SetMessageSource(null, null);
             trim.IsChecked = doc.Get("trim.message").Equals("true", StringComparison.OrdinalIgnoreCase);
             path = null;
+            savedFingerprint = null;
             savedSource = Source.Text;
             savedPattern = Pattern.Text;
         }
@@ -101,12 +103,16 @@ internal sealed partial class MainWindow
         });
         if (files.Count == 0)
             return;
-        string file = files[0].TryGetLocalPath() ?? throw new IOException("Select a local file.");
-        string source = await Task.Run(() =>
+        await OpenParserFileAsync(files[0].TryGetLocalPath() ?? throw new IOException("Select a local file."));
+    }
+    private async Task OpenParserFileAsync(string file)
+    {
+        var (source, fingerprint) = await Task.Run(() =>
         {
             if (new FileInfo(file).Length > 8 * 1024 * 1024)
                 throw new IOException("Parser files are limited to 8 MB.");
-            return PropertiesDocument.ReadSource(file);
+            var before = FileFingerprint.Read(file);
+            return (PropertiesDocument.ReadSource(file), before);
         });
         if (closing)
             return;
@@ -129,10 +135,12 @@ internal sealed partial class MainWindow
             Ui.Reset(Pattern, doc is null ? "" : ReadWorkingPatternFromDoc(doc, inspection!.Family));
             trim.IsChecked = doc?.Get("trim.message").Equals("true", StringComparison.OrdinalIgnoreCase) == true;
             path = file;
+            savedFingerprint = fingerprint;
             savedSource = Source.Text;
             savedPattern = Pattern.Text;
         }
         finally { loading = false; }
+        RecentFiles.Add(RecentKind.Parser, file);
         UpdateModeUi();
         UpdateTitle();
         if (doc is null || inspection?.Family == "Unknown")
@@ -161,12 +169,28 @@ internal sealed partial class MainWindow
                 return false;
             target = file.TryGetLocalPath() ?? throw new IOException("Select a local file.");
         }
+        else if (await Task.Run(() => FileFingerprint.ChangedSince(target, savedFingerprint)))
+        {
+            // Another instance or editor saved this file after it was opened here; saving would discard that version.
+            string answer = await Ui.Ask(this, "Parser changed on disk",
+                $"{Path.GetFileName(target)} was changed outside this window after you opened or last saved it (by another " +
+                "Connector Parser Studio window or another editor). Overwrite it with your version, or cancel and use Save as… to keep both.",
+                "Overwrite", "Cancel") ?? "Cancel";
+            if (answer != "Overwrite")
+                return false;
+        }
         string sourceText = Source.Text;
         var doc = new PropertiesDocument(sourceText);
-        await Task.Run(() => doc.Save(target));
+        var written = await Task.Run(() =>
+        {
+            doc.Save(target);
+            return FileFingerprint.Read(target);
+        });
+        RecentFiles.Add(RecentKind.Parser, target);
         if (closing)
             return true;
         path = target;
+        savedFingerprint = written;
         savedSource = sourceText;
         if (IsPatternSynced(doc, family, Pattern.Text))
             savedPattern = Pattern.Text;
@@ -183,10 +207,17 @@ internal sealed partial class MainWindow
         });
         if (files.Count == 0)
             return;
+        await LoadMessageFromAsync(files[0].OpenReadAsync, files[0].TryGetLocalPath() ?? files[0].Name);
+    }
+    /// <summary>Loads a local message file by path (Recent files, Reload message).</summary>
+    private Task LoadMessageFileAsync(string file) =>
+        LoadMessageFromAsync(() => Task.FromResult<Stream>(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, true)), file);
+    private async Task LoadMessageFromAsync(Func<Task<Stream>> open, string source)
+    {
         // Structured documents (JSON/NDJSON, XML, CSV...) can hold many events; regex previews stay smaller.
         int limit = ParserFamily == "Regex" ? 1024 * 1024 : JsonParserEvaluator.MaxInputLength;
         string limitText = limit >= 4 * 1024 * 1024 ? "4 MB" : "1 MB";
-        await using var stream = await files[0].OpenReadAsync();
+        await using var stream = await open();
         bool tooLarge = stream.CanSeek && stream.Length > limit;
         var content = new StringBuilder();
         if (!tooLarge)
@@ -212,8 +243,68 @@ internal sealed partial class MainWindow
                 await OpenBatchAsync();
             return;
         }
-        if (!closing)
-            Ui.Replace(Message, content.ToString());
+        if (closing)
+            return;
+        string text = content.ToString();
+        Ui.Replace(Message, text);
+        SetMessageSource(source, text);
+        if (Path.IsPathFullyQualified(source))
+            RecentFiles.Add(RecentKind.Message, source);
+    }
+    private async Task ReloadMessageAsync()
+    {
+        if (messageFile is not { } file || !Path.IsPathFullyQualified(file))
+            return;
+        if (!MessageMatchesFile && await Ui.Ask(this, "Reload message",
+            $"Message was edited after loading {Path.GetFileName(file)}. Reload the file and discard those edits?", "Reload", "Cancel") != "Reload")
+            return;
+        await LoadMessageFileAsync(file);
+        SetStatus("Reloaded " + file, "ok");
+    }
+    /// <summary>File-group button whose menu lists recent parsers and message files, rebuilt each time it opens.</summary>
+    private Button RecentButton()
+    {
+        var button = Ui.Button("Recent…", () => { }, "Reopen a recent parser or message file.");
+        var menu = new MenuFlyout();
+        menu.Opening += (_, _) =>
+        {
+            var items = new List<Control>();
+            foreach (var (kind, caption) in new[] { (RecentKind.Parser, "Parsers"), (RecentKind.Message, "Message files") })
+            {
+                var files = RecentFiles.Get(kind);
+                items.Add(new MenuItem { Header = caption, IsEnabled = false, FontWeight = Avalonia.Media.FontWeight.SemiBold });
+                if (files.Count == 0)
+                    items.Add(new MenuItem { Header = "  (none yet)", IsEnabled = false });
+                foreach (string file in files)
+                {
+                    bool exists = File.Exists(file);
+                    var item = new MenuItem { Header = $"  {Path.GetFileName(file)}  —  {Path.GetDirectoryName(file)}{(exists ? "" : "  (missing)")}", IsEnabled = exists };
+                    ToolTip.SetTip(item, file);
+                    item.Click += async (_, _) => await Ui.Guard(this, () => OpenRecentAsync(kind, file));
+                    items.Add(item);
+                }
+                items.Add(new Separator());
+            }
+            var clear = new MenuItem { Header = "Clear recent files" };
+            clear.Click += (_, _) => RecentFiles.Clear();
+            items.Add(clear);
+            menu.ItemsSource = items;
+        };
+        button.Flyout = menu;
+        return button;
+    }
+    private async Task OpenRecentAsync(RecentKind kind, string file)
+    {
+        if (!File.Exists(file))
+        {
+            RecentFiles.Remove(kind, file);
+            SetStatus("File not found: " + file, "warn");
+            return;
+        }
+        if (kind == RecentKind.Message)
+            await LoadMessageFileAsync(file);
+        else if (await ConfirmDiscardAsync())
+            await OpenParserFileAsync(file);
     }
     private async Task EditTokensAsync()
     {
@@ -323,11 +414,11 @@ internal sealed partial class MainWindow
         painter.Paint(Message, element.Captures.Select(s => new Highlight(s.Index, s.Length, 0, true)));
         if (element.Captures.FirstOrDefault() is { } first)
         {
-            Message.Select(first.Index, first.Length);
+            MoveMessageCaret(() => Message.Select(first.Index, first.Length));
             Message.ScrollToLine(Message.Document.GetLineByOffset(first.Index).LineNumber);
         }
         else
-            Message.Select(0, 0);
+            MoveMessageCaret(() => Message.Select(0, 0));
         status.Text = (elementPreview?.IsPartial == true ? "PARTIAL · full match failed · " : "") + $"Element {elements.SelectedIndex + 1}/{elementResults.Count}: {element.Expression} — " + (element.Captures.Count == 0 ? "no capture in this preview" : $"{element.Captures.Count} capture(s); first position {element.Captures[0].Index}, length {element.Captures[0].Length}. Zero length means an assertion or empty match.");
     }
     private async Task EditAdvancedAsync()

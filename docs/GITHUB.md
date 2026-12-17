@@ -2,8 +2,9 @@
 
 For the cross-platform edition, use `scripts/verify-cross-platform.ps1` (or the Bash equivalent)
 and `scripts/package-cross-platform.ps1`. The new package has `app/linux-x64/`
-and `app/win-x64/`, each with its own runtime, notices and checksums. Attach separate
-platform archives to a Release. The `scripts/package.ps1` script packages the WinForms
+and `app/win-x64/`, each with its own runtime, notices and checksums. The script also
+writes the platform archives (`-win-x64.zip`, `-linux-x64.tar.gz`) and
+`SHA256SUMS-<version>.txt` beside the folder; attach those to a Release. The `scripts/package.ps1` script packages the WinForms
 distribution described below. See [cross-platform packaging](CROSS_PLATFORM.md).
 
 The prepared directory is an independent repository root: source, documentation,

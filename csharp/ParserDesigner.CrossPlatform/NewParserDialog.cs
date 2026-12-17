@@ -49,7 +49,13 @@ internal sealed class NewParserDialog : Window
             "Database",
             "SQL *.sdkdatabase.properties parser tested offline against JSON, CSV (with header), or key=value sample rows.",
             "# connector parser Database Configuration File\nquery=SELECT event_id, event_time, username, src_ip, action FROM security_audit\nadditionaldata.enabled=true\ntoken.count=5\ntoken[0].name=EventId\ntoken[0].location=event_id\ntoken[0].type=String\ntoken[1].name=EventTime\ntoken[1].location=event_time\ntoken[1].type=TimeStamp\ntoken[1].format=yyyy-MM-dd HH:mm:ss\ntoken[2].name=User\ntoken[2].location=username\ntoken[2].type=String\ntoken[3].name=SourceIp\ntoken[3].location=src_ip\ntoken[3].type=IPAddress\ntoken[4].name=Action\ntoken[4].location=action\ntoken[4].type=String\nevent.name=__stringConstant(\"Database Audit Event\")\nevent.deviceEventClassId=EventId\nevent.deviceReceiptTime=EventTime\nevent.sourceUserName=User\nevent.sourceAddress=SourceIp\nevent.deviceAction=Action\n",
-            "{\"event_id\":\"1001\",\"event_time\":\"2026-10-20 12:00:00\",\"username\":\"alice\",\"src_ip\":\"192.0.2.21\",\"action\":\"GRANT\"}")
+            "{\"event_id\":\"1001\",\"event_time\":\"2026-10-20 12:00:00\",\"username\":\"alice\",\"src_ip\":\"192.0.2.21\",\"action\":\"GRANT\"}"),
+        new(
+            "SNMP trap (OID tokens)",
+            "SNMP",
+            "sdksnmp.N.sdksnmptrap.properties parser: trap.types before token.count, tokens matched by token[n].oid. Message takes OID = value lines or the connector's trap dump.",
+            "# connector SNMP trap parser (save as sdksnmp.6.sdksnmptrap.properties)\ntrap.types=6\ntoken.count=3\ntoken[0].name=Device\ntoken[0].oid=1.3.6.1.4.1.32473.5.1\ntoken[0].type=String\ntoken[1].name=Alert\ntoken[1].oid=1.3.6.1.4.1.32473.5.2\ntoken[1].type=String\ntoken[2].name=SourceIp\ntoken[2].oid=1.3.6.1.4.1.32473.5.3\ntoken[2].type=IPAddress\nevent.name=Alert\nevent.deviceHostName=Device\nevent.sourceAddress=SourceIp\n",
+            ".1.3.6.1.4.1.32473.5.1.0 = STRING: \"edge-sensor-3\"\n.1.3.6.1.4.1.32473.5.2.0 = STRING: \"Port scan detected\"\n.1.3.6.1.4.1.32473.5.3.0 = IpAddress: 198.51.100.23")
     ];
 
     private readonly ListBox list = new() { ItemsSource = Templates, SelectedIndex = 0 };

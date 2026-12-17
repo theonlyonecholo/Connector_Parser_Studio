@@ -23,10 +23,22 @@ Version 27** (connector software 24.2, April 2024), event extension dictionary:
 - URI fields use the event format length 2048.
 - Fields the standard reserves for event consumers (`agent*` except
   `agentSeverity`, `customer*`, zone URIs, external IDs and keys, geo-location,
-  `eventId`, `parserVersion`, `parserIdentifier`) carry that note. Event mapping
-  and the schema check warn when a parser sets one. `rawEvent` is also a consumer
-  field in the standard, but the connector parser guide lets a parser assign it when
-  `PreserveRawEvent=No`, so it is not flagged.
+  `eventId`) carry that note. Event mapping and the schema check warn when a parser
+  sets one. `rawEvent` is also a consumer field in the standard, but the connector
+  parser guide lets a parser assign it when `PreserveRawEvent=No`, so it is not flagged.
+- `parserVersion` (String, 8) and `parserIdentifier` (String, 36) identify the parser
+  file that processed the event. The standard lists them with the consumer fields, but
+  the parser files are part of the connector and every shipped parser sets both, so the
+  catalog defines them as ordinary fields without the consumer note.
+- A field the catalog or profile does not define is still a warning. When it is an older
+  name that shipped parsers still use, the message names the documented field to prefer
+  (`targetAddress`, `targetPort`, `targetHostName`, `targetUserId` … → `destination…`;
+  `customString1`–`6` → `deviceCustomString1`–`6`; `customNumber1`–`3` →
+  `deviceCustomNumber1`–`3`; `eventName` → `name`; `eventCategory` →
+  `deviceEventCategory`; `protocol` → `transportProtocol`; and a few others). The pairs
+  come from the shipped parsers setting one name or the other, never both; names without
+  a clear equivalent, such as `detectTime`, get no suggestion. A likely misspelling
+  suggests the nearest field (`deviceCusomString6` → `deviceCustomString6`).
 
 `additionaldata.*` names are checked against the event format custom extension guidelines:
 one alphanumeric word (preferably `VendorProductKeyName`) and not a dictionary
@@ -41,6 +53,9 @@ the value as “Documented length”. Deployment behavior depends on the target
 connector and destination. The guide's ambiguous `bytesOut` upper bound is
 explicitly identified rather than silently corrected. Custom strings 1–6 use
 the 4000 length documented in CE 24.3; their label fields use 1023.
+Independently of these field lengths, extracted String token values are checked
+against the 4,000-character limit of the ESM and Logger destinations (see
+[Event preview](EVENT_PIPELINE.md#modeled-stages)).
 
 Choose **Manage fields…** to:
 

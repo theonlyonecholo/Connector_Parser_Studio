@@ -7,10 +7,11 @@ Build a parser from sample logs, inspect capture groups or structured fields,
 define tokens and event mapping, and test against sample files.
 
 The new application uses **C# / Avalonia / .NET 10**. Its interface and built-in
-help, source comments and documentation are English. Current release: **2.8.7**.
+help, source comments and documentation are English. Current release: **2.8.8**.
 The native interface has been tested on Windows and Ubuntu 26.04 under WSLg.
 macOS targets are available from source but have not been runtime-tested.
-The original WinForms application remains available for Windows.
+The original WinForms application remains available for Windows, with the same themes,
+font choice, Find/Replace, editor zoom and shared recent files.
 The publication package contains only the C# solution and its supporting files.
 See [release notes](CHANGELOG.md) and the [cross-platform guide](docs/CROSS_PLATFORM.md).
 
@@ -23,9 +24,12 @@ See [release notes](CHANGELOG.md) and the [cross-platform guide](docs/CROSS_PLAT
 - [Offline event preview and expected-field tests](docs/EVENT_PIPELINE.md), with dependency checks, downstream processors, an ordered field-write trace and a searchable field table.
 - Target-version schema profiles that check final field types, lengths, ranges and allowed values, aligned with the [field catalog](docs/EVENT_FIELD_CATALOG.md) and the event format reference (Version 27).
 - Optional Java regex check that reports java.util.regex/.NET differences and, with a JDK installed, runs the real Java engine.
+- XQuery parsers (`*.xqueryparser.properties`: hop nodes, `$` variables, `token[n].node`, extra events).
 - Dotted XML node paths (`unique.element.path`), the NT subparser and regex/range/expression map files for local testing.
 - Parser-family inspection and duplicate-key diagnostics with source locations.
 - Regex preview with capture colors, group-to-message navigation and diagnostics.
+- Destination length check: token rows show each value's length, and String values over the 4,000-character ArcSight ESM/Logger limit are flagged in the workbench, Event preview and Test log file.
+- Two-way token navigation: select a token or capture row to highlight its value in Message, or click a highlighted value in Message to select its row.
 - Token generation with captured-text snippets, type selection and a format builder.
 - Event mapping editor for tokens, constants and connector expressions, including `additionaldata.*` entries with event field naming checks.
 - Multiple submessages, ordered patterns and default routing for regex parsers.
@@ -34,8 +38,10 @@ See [release notes](CHANGELOG.md) and the [cross-platform guide](docs/CROSS_PLAT
 - Severity rules and extra processor configuration templates.
 - Java properties escaping and preservation of unrelated configuration blocks.
 - Up to 100 text undo steps, redo and searchable contextual F1 help.
-- Commands grouped into File, Parser and Testing; light, dark or system theme and comfortable or compact density (cross-platform edition).
+- Commands grouped into File, Parser and Testing; light, dark or system theme, selectable interface and editor fonts, Find/Replace, editor zoom and recent files (both editions).
 - Compact menus and layouts checked at supported minimum window sizes.
+- Cross-platform workbench editors with line numbers, Find/Replace, copy menus and the caret line and column; Diagnostics lines that cite a configuration line jump to it.
+- Message files named in the title bar, with Reload message and Recent… parsers and message files; resizable panes that stay on screen and are remembered between sessions.
 
 ## Requirements
 
@@ -119,7 +125,12 @@ operations, direct/conditional/submessage mappings, `severity.map.*` normalizati
 CSV maps, native `categorizer/` lookups, multiline/line-filter rules in batch
 loading, and chained or conditional `json`, `regex`, `delimited`, `keyvalue`,
 `standardkeyvalue`, `xml` and `ntsubparser` extra processors. Database parsers are simulated
-offline against JSON, CSV, or key=value sample rows (no live JDBC execution).
+offline against JSON, CSV, or key=value sample rows (no live JDBC execution), including
+parsers that declare no tokens and map the query's result columns directly. The JSON
+token formats `__uri()`, `__collection(...)` and `__subParse(...)` are previewed. Includes,
+maps and extra processor files named from the connector's parser root are found from
+the parser's own folder. Database `extra.queries[n]` and `query.additionaldata.*` row
+pivots are not previewed.
 Arbitrary undocumented operations, `RegexToken` token-type conversions and
 connector-specific transport features remain outside local preview scope. Validate saved parsers in the target connector before use.
 
@@ -155,7 +166,8 @@ docs/                     Architecture, module references and usage guide
 scripts/verify.ps1        Reproducible verification entry point
 scripts/package.ps1       Clean source/application packaging
 scripts/verify-cross-platform.*        Avalonia verification (PowerShell/Bash)
-scripts/package-cross-platform.ps1     Self-contained platform packaging
+scripts/package-cross-platform.ps1     Self-contained platform packaging, archives and checksums
+scripts/make-archives.cs               Release zip/tar.gz and SHA256SUMS (run by the package script)
 app/                      Compiled application in prepared distributions
 ```
 

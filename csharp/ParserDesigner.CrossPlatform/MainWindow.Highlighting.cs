@@ -14,15 +14,25 @@ namespace ParserDesigner.CrossPlatform;
 /// <summary>Message painting, capture/token highlighting and caret-driven navigation.</summary>
 internal sealed partial class MainWindow
 {
+    /// <summary>Moves the Message caret or selection from code, without the caret selecting a token row.</summary>
+    private void MoveMessageCaret(Action move)
+    {
+        movingMessageCaret = true;
+        try
+        {
+            move();
+        }
+        finally { movingMessageCaret = false; }
+    }
     private void ScrollMessageTo(int offset, int length)
     {
         if (offset < 0 || offset + length > Message.Document.TextLength)
             return;
-        Message.Select(offset, length);
+        MoveMessageCaret(() => Message.Select(offset, length));
         var loc = Message.Document.GetLocation(offset);
         Message.ScrollTo(loc.Line, loc.Column);
     }
-    private void PaintJson(JsonExtractedToken? selected = null, JsonLeaf? selectedLeaf = null)
+    private void PaintJson(JsonExtractedToken? selected = null, JsonLeaf? selectedLeaf = null, bool scroll = true)
     {
         var spans = new List<Highlight>();
         if (CurrentJsonEvent is { } ev)
@@ -36,10 +46,10 @@ internal sealed partial class MainWindow
             : selectedLeaf is { ValueIndex: >= 0 } ? selectedLeaf.ValueIndex : -1;
         int targetLength = selected is { Found: true, ValueIndex: >= 0 } ? selected.ValueLength
             : selectedLeaf is { ValueIndex: >= 0 } ? selectedLeaf.ValueLength : 0;
-        if (targetIndex >= 0)
+        if (scroll && targetIndex >= 0)
             ScrollMessageTo(targetIndex, targetLength);
     }
-    private void PaintStructured(StructuredExtractedToken? selected = null, StructuredLeaf? selectedLeaf = null)
+    private void PaintStructured(StructuredExtractedToken? selected = null, StructuredLeaf? selectedLeaf = null, bool scroll = true)
     {
         var spans = new List<Highlight>();
         if (CurrentStructuredEvent is { } ev)
@@ -53,10 +63,10 @@ internal sealed partial class MainWindow
             : selectedLeaf is { ValueIndex: >= 0 } ? selectedLeaf.ValueIndex : -1;
         int targetLength = selected is { Found: true, ValueIndex: >= 0 } ? selected.ValueLength
             : selectedLeaf is { ValueIndex: >= 0 } ? selectedLeaf.ValueLength : 0;
-        if (targetIndex >= 0)
+        if (scroll && targetIndex >= 0)
             ScrollMessageTo(targetIndex, targetLength);
     }
-    private void Paint(DebugRow? selected = null, int? group = null)
+    private void Paint(DebugRow? selected = null, int? group = null, bool scroll = true)
     {
         if (elementPreview is { IsPartial: true, PartialSpan: { } span })
         {
@@ -64,8 +74,89 @@ internal sealed partial class MainWindow
             return;
         }
         painter.Paint(Message, result?.Rows.Where(r => r.Success).Select(r => new Highlight(r.Index, r.Length, r.Group == 0 ? 4 : r.Group - 1, r == selected || r.Group == group)) ?? []);
-        if (selected is { Success: true, Index: >= 0 })
+        if (scroll && selected is { Success: true, Index: >= 0 })
             ScrollMessageTo(selected.Index, selected.Length);
+    }
+    /// <summary>Paints the selected capture row; while the selection follows the Message caret, the caret is left in place.</summary>
+    private void PaintSelectedCapture()
+    {
+        bool scroll = !syncingFromMessage;
+        if (captures.SelectedItem is CaptureItem item)
+            Paint(item.Row, scroll: scroll);
+        else if (captures.SelectedItem is JsonCaptureItem jsonItem)
+            PaintJson(jsonItem.Token, scroll: scroll);
+        else if (captures.SelectedItem is StructuredCaptureItem structuredItem)
+            PaintStructured(structuredItem.Token, scroll: scroll);
+        else if (jsonResult is not null)
+            PaintJson();
+        else if (structuredResult is not null)
+            PaintStructured();
+        else if (result is not null)
+            Paint();
+    }
+    /// <summary>Message value span of a token/capture row, or (-1, 0) when it has no text in Message.</summary>
+    private static (int Start, int Length) CaptureSpan(object? item) => item switch
+    {
+        JsonCaptureItem { Token: { Found: true, ValueIndex: >= 0, ValueLength: > 0 } t } => (t.ValueIndex, t.ValueLength),
+        StructuredCaptureItem { Token: { Found: true, ValueIndex: >= 0, ValueLength: > 0 } t } => (t.ValueIndex, t.ValueLength),
+        CaptureItem { Row: { Success: true, Index: >= 0, Length: > 0 } r } => (r.Index, r.Length),
+        _ => (-1, 0)
+    };
+    /// <summary>Reverse navigation: selects the token or capture whose value contains the Message caret.</summary>
+    private void SelectCaptureAtMessageCaret()
+    {
+        // On the Regex elements tab the element highlight and status belong to the selected element.
+        if (loading || closing || syncingFromMessage || captures.ItemsSource is null || tabs.SelectedIndex == 1)
+            return;
+        int caret = Message.CaretOffset;
+        int best = -1, bestLength = int.MaxValue, index = 0;
+        foreach (object? item in captures.Items)
+        {
+            // The innermost (shortest) value wins; the end offset counts so a click just after the last character still selects it.
+            var (start, length) = CaptureSpan(item);
+            if (start >= 0 && start <= caret && caret <= start + length && length < bestLength)
+            {
+                best = index;
+                bestLength = length;
+            }
+            index++;
+        }
+        // Tokens can share a value: keep the current row when it is as specific as the best match.
+        var (selectedStart, selectedLength) = CaptureSpan(captures.SelectedItem);
+        if (selectedStart >= 0 && selectedStart <= caret && caret <= selectedStart + selectedLength && selectedLength <= bestLength)
+            best = captures.SelectedIndex;
+        if (best != captures.SelectedIndex)
+        {
+            syncingFromMessage = true;
+            try
+            {
+                captures.SelectedIndex = best;
+                if (best >= 0)
+                    captures.ScrollIntoView(best);
+                else
+                    PaintSelectedCapture();
+            }
+            finally { syncingFromMessage = false; }
+        }
+        if (best < 0)
+        {
+            // Outside every value: return to the analysis status (event counter, warnings) instead of a stale token.
+            ShowStatus(analysisStatus.Text, analysisStatus.Tone);
+            return;
+        }
+        var (text, oversized) = captures.SelectedItem switch
+        {
+            JsonCaptureItem j => ($"Message → token[{j.Token.Index}] {j.Token.Name} ({j.Token.Location}) · {TokenLengthLimit.Label(j.Type, j.Token.Value)} = {TruncatePreview(j.Token.Value)}",
+                TokenLengthLimit.Exceeds(j.Type, j.Token.Value)),
+            StructuredCaptureItem s => ($"Message → token[{s.Token.Index}] {s.Token.Name} ({s.Token.Selector}) · {TokenLengthLimit.Label(s.Type, s.Token.Value)} = {TruncatePreview(s.Token.Value)}",
+                TokenLengthLimit.Exceeds(s.Type, s.Token.Value)),
+            CaptureItem c => ($"Message → group {c.Row.Group} ({c.Token}) · {c.LengthLabel} = {TruncatePreview(c.Row.Value)}",
+                c.IsToken && TokenLengthLimit.Exceeds(c.Type, c.Row.Value)),
+            _ => ("", false)
+        };
+        // The token status never hides a more serious analysis result: its tone is the worse of the two.
+        string tone = analysisStatus.Tone == "error" ? "error" : oversized || analysisStatus.Tone == "warn" ? "warn" : "ok";
+        ShowStatus(text, tone);
     }
     private static string TruncatePreview(string? text, int max = 120) =>
         string.IsNullOrEmpty(text) ? "" : text.Length <= max ? text : text[..max] + "…";
@@ -177,12 +268,12 @@ internal sealed partial class MainWindow
             if (tok.Found && tok.ValueIndex >= 0)
             {
                 PaintJson(selected: tok);
-                SetStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Location}) = {TruncatePreview(tok.Value)}", "ok");
+                ShowStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Location}) = {TruncatePreview(tok.Value)}", "ok");
             }
             else
             {
                 PaintJson();
-                SetStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Location}): not found in current Message.", "warn");
+                ShowStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Location}): not found in current Message.", "warn");
             }
             return;
         }
@@ -194,12 +285,12 @@ internal sealed partial class MainWindow
             if (tok.Found && tok.ValueIndex >= 0)
             {
                 PaintStructured(selected: tok);
-                SetStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Selector}) = {TruncatePreview(tok.Value)}", "ok");
+                ShowStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Selector}) = {TruncatePreview(tok.Value)}", "ok");
             }
             else
             {
                 PaintStructured();
-                SetStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Selector}): not found in current Message.", "warn");
+                ShowStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Selector}): not found in current Message.", "warn");
             }
             return;
         }
@@ -210,12 +301,12 @@ internal sealed partial class MainWindow
             if (row is not null)
             {
                 Paint(selected: row, group: groupNo);
-                SetStatus($"{propertyKey} → group {groupNo} = {TruncatePreview(row.Value)}", "ok");
+                ShowStatus($"{propertyKey} → group {groupNo} = {TruncatePreview(row.Value)}", "ok");
             }
             else
             {
                 Paint(group: groupNo);
-                SetStatus($"{propertyKey} → group {groupNo}: no capture in current Message.", "warn");
+                ShowStatus($"{propertyKey} → group {groupNo}: no capture in current Message.", "warn");
             }
         }
     }
@@ -231,12 +322,12 @@ internal sealed partial class MainWindow
             if (tok.Found && tok.ValueIndex >= 0)
             {
                 PaintJson(selected: tok);
-                SetStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Location}) = {TruncatePreview(tok.Value)}", "ok");
+                ShowStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Location}) = {TruncatePreview(tok.Value)}", "ok");
             }
             else
             {
                 PaintJson();
-                SetStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Location}): not found in current Message.", "warn");
+                ShowStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Location}): not found in current Message.", "warn");
             }
             return;
         }
@@ -249,12 +340,12 @@ internal sealed partial class MainWindow
             if (tok.Found && tok.ValueIndex >= 0)
             {
                 PaintStructured(selected: tok);
-                SetStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Selector}) = {TruncatePreview(tok.Value)}", "ok");
+                ShowStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Selector}) = {TruncatePreview(tok.Value)}", "ok");
             }
             else
             {
                 PaintStructured();
-                SetStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Selector}): not found in current Message.", "warn");
+                ShowStatus($"{propertyKey} → token[{tok.Index}] {tok.Name} ({tok.Selector}): not found in current Message.", "warn");
             }
             return;
         }
@@ -274,7 +365,7 @@ internal sealed partial class MainWindow
                     if (row is not null)
                     {
                         Paint(selected: row, group: groupNo);
-                        SetStatus($"{propertyKey} → token[{i}] {name} = {TruncatePreview(row.Value)}", "ok");
+                        ShowStatus($"{propertyKey} → token[{i}] {name} = {TruncatePreview(row.Value)}", "ok");
                         return;
                     }
                 }

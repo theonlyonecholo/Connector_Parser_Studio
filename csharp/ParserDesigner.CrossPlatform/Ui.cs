@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -25,19 +26,14 @@ internal static class Ui
         return new WindowIcon(stream);
     });
 
-    public static string LocalDataPath(string fileName)
-    {
-        string baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (string.IsNullOrWhiteSpace(baseDir))
-            baseDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (string.IsNullOrWhiteSpace(baseDir))
-            baseDir = Path.GetTempPath();
-        return Path.Combine(baseDir, "ConnectorParserStudio", fileName);
-    }
+    public static string LocalDataPath(string fileName) => ParserCore.UserData.PathFor(fileName);
 
     public static TextEditor Editor(string text = "", bool readOnly = false)
     {
         var editor = NewEditor(text, readOnly);
+        AddEditorMenu(editor);
+        Appearance.UseEditorFont(editor);
+        AddEditorZoom(editor);
         Appearance.Use(editor, TemplatedControl.BackgroundProperty, Appearance.EditorBackground);
         Appearance.Use(editor, TemplatedControl.ForegroundProperty, Appearance.EditorForeground);
         Appearance.Use(editor, TemplatedControl.BorderBrushProperty, Appearance.EditorBorder);
@@ -51,8 +47,6 @@ internal static class Ui
         ShowLineNumbers = false,
         // Logs and regexes are plain text. Link elements interfere with capture coloring.
         Options = new AvaloniaEdit.TextEditorOptions { EnableHyperlinks = false, EnableEmailHyperlinks = false },
-        FontFamily = Mono,
-        FontSize = 14,
         MinHeight = 60,
         BorderThickness = new Thickness(1),
         Padding = new Thickness(8),
@@ -68,6 +62,140 @@ internal static class Ui
         return document;
     }
 
+    /// <summary>Right-click menu for a text editor: Copy, Copy all and Select all, plus Cut and Paste when editable.</summary>
+    private static void AddEditorMenu(TextEditor editor)
+    {
+        MenuItem Item(string header, Action action, string gesture = "")
+        {
+            var item = new MenuItem { Header = header, InputGesture = gesture.Length == 0 ? null : KeyGesture.Parse(gesture) };
+            item.Click += (_, _) => action();
+            return item;
+        }
+        // AvaloniaEdit's built-in search panel: Enter/F3 find next, Shift+F3 previous, Esc closes.
+        var find = Item("Find…", () => OpenSearch(editor, replace: false), "Ctrl+F");
+        var replace = Item("Replace…", () => OpenSearch(editor, replace: true), "Ctrl+H");
+        var cut = Item("Cut", editor.Cut, "Ctrl+X");
+        var copy = Item("Copy", editor.Copy, "Ctrl+C");
+        var paste = Item("Paste", editor.Paste, "Ctrl+V");
+        var copyAll = Item("Copy all", () => _ = CopyTextAsync(editor, editor.Text));
+        var selectAll = Item("Select all", editor.SelectAll, "Ctrl+A");
+        // Shortcuts are part of the caption: a key gesture would display as "Ctrl+OemPlus".
+        var zoomIn = Item("Zoom in (Ctrl +)", () => ZoomEditors(editor, 1));
+        var zoomOut = Item("Zoom out (Ctrl −)", () => ZoomEditors(editor, -1));
+        var zoomReset = Item("Reset zoom (Ctrl 0)", () => ZoomEditors(editor, 0));
+        var menu = new ContextMenu
+        {
+            ItemsSource = new Control[] { find, replace, new Separator(), cut, copy, paste, new Separator(), copyAll, selectAll, new Separator(), zoomIn, zoomOut, zoomReset }
+        };
+        menu.Opening += (_, _) =>
+        {
+            bool hasSelection = editor.SelectionLength > 0;
+            cut.IsVisible = paste.IsVisible = replace.IsVisible = !editor.IsReadOnly;
+            cut.IsEnabled = copy.IsEnabled = hasSelection;
+            copyAll.IsEnabled = selectAll.IsEnabled = editor.Document.TextLength > 0;
+        };
+        editor.ContextMenu = menu;
+    }
+
+    /// <summary>
+    /// Ctrl+mouse wheel, Ctrl+plus / Ctrl+minus and Ctrl+0 change the size of every text editor at once (the editor font size
+    /// of the Fonts dialog, saved for the user). Handled while tunnelling, before the editor scrolls or types.
+    /// </summary>
+    private static void AddEditorZoom(TextEditor editor)
+    {
+        editor.AddHandler(InputElement.PointerWheelChangedEvent, (_, e) =>
+        {
+            if (!IsZoomModifier(e.KeyModifiers) || e.Delta.Y == 0)
+                return;
+            e.Handled = true;
+            ZoomEditors(editor, e.Delta.Y > 0 ? 1 : -1);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        editor.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (!IsZoomModifier(e.KeyModifiers) || ZoomStep(e.Key) is not { } step)
+                return;
+            e.Handled = true;
+            ZoomEditors(editor, step);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+    }
+
+    private static bool IsZoomModifier(KeyModifiers modifiers) =>
+        modifiers.HasFlag(KeyModifiers.Control) || modifiers.HasFlag(KeyModifiers.Meta);
+
+    /// <summary>+1, -1 or 0 (reset) for a zoom key; null for any other key.</summary>
+    internal static int? ZoomStep(Key key) => key switch
+    {
+        Key.OemPlus or Key.Add => 1,
+        Key.OemMinus or Key.Subtract => -1,
+        Key.D0 or Key.NumPad0 => 0,
+        _ => null
+    };
+
+    /// <summary>Applies a zoom step to all editors; a storage failure shows in the window's status when it has one.</summary>
+    private static void ZoomEditors(TextEditor editor, int step)
+    {
+        if (Application.Current is { } app && Appearance.ZoomEditors(app, step) is { } problem && TopLevel.GetTopLevel(editor) is MainWindow main)
+            main.ShowStatus(problem, "warn");
+    }
+
+    /// <summary>Opens the editor's search panel, seeded with a one-line selection; replace mode only for editable text.</summary>
+    public static void OpenSearch(TextEditor editor, bool replace)
+    {
+        if (editor.SearchPanel is not { } panel)
+            return;
+        if (editor.SelectionLength is > 0 and < 200 && !editor.SelectedText.Contains('\n'))
+            panel.SearchPattern = editor.SelectedText;
+        panel.IsReplaceMode = replace && !editor.IsReadOnly;
+        panel.Open();
+    }
+
+    /// <summary>Puts text on the clipboard of the window that hosts <paramref name="owner"/>.</summary>
+    public static async Task CopyTextAsync(Control owner, string text)
+    {
+        if (TopLevel.GetTopLevel(owner)?.Clipboard is { } clipboard)
+            await clipboard.SetTextAsync(text);
+    }
+
+    /// <summary>
+    /// Copy support for a result list: Ctrl+C copies the selected row; the right-click menu offers Copy row,
+    /// Copy value (the full value from <paramref name="valueAt"/>, never shortened like the row text) and Copy all rows.
+    /// </summary>
+    public static void AddListCopy(ListBox list, Func<int, string?> valueAt)
+    {
+        string? Row() => list.SelectedItem?.ToString();
+        string AllRows() => string.Join(Environment.NewLine, list.Items.Cast<object?>().Select(i => i?.ToString() ?? ""));
+        var copyRow = new MenuItem { Header = "Copy row", InputGesture = KeyGesture.Parse("Ctrl+C") };
+        var copyValue = new MenuItem { Header = "Copy value" };
+        var copyAll = new MenuItem { Header = "Copy all rows" };
+        copyRow.Click += async (_, _) =>
+        {
+            if (Row() is { } row)
+                await CopyTextAsync(list, row);
+        };
+        copyValue.Click += async (_, _) =>
+        {
+            if (valueAt(list.SelectedIndex) is { } value)
+                await CopyTextAsync(list, value);
+        };
+        copyAll.Click += async (_, _) => await CopyTextAsync(list, AllRows());
+        var menu = new ContextMenu { ItemsSource = new Control[] { copyRow, copyValue, new Separator(), copyAll } };
+        menu.Opening += (_, _) =>
+        {
+            copyRow.IsEnabled = list.SelectedItem is not null;
+            copyValue.IsEnabled = list.SelectedIndex >= 0 && valueAt(list.SelectedIndex) is not null;
+            copyAll.IsEnabled = list.ItemCount > 0;
+        };
+        list.ContextMenu = menu;
+        list.KeyDown += async (_, e) =>
+        {
+            if (e.Key == Key.C && (e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.KeyModifiers.HasFlag(KeyModifiers.Meta)) && Row() is { } row)
+            {
+                e.Handled = true;
+                await CopyTextAsync(list, row);
+            }
+        };
+    }
+
     public static TextEditor RegexEditor(string text = "", bool readOnly = false) => SyntaxEditor(text, readOnly, properties: false);
     public static TextEditor PropertiesEditor(string text = "", bool readOnly = false) => SyntaxEditor(text, readOnly, properties: true);
 
@@ -75,19 +203,26 @@ internal static class Ui
     {
         var editor = Editor(text, readOnly);
         SyntaxColorizer.Attach(editor, properties);
+        if (properties)
+        {
+            // Diagnostics and duplicate-key checks cite configuration line numbers.
+            editor.ShowLineNumbers = true;
+            Appearance.Use(editor, TextEditor.LineNumbersForegroundProperty, Appearance.MutedText);
+        }
         return editor;
     }
 
     public static TextBox Input(string text = "", string hint = "")
     {
-        // Height and padding come from the density style for TextBox.field.
+        // Height and padding come from the font-size sizing style for TextBox.field.
         var box = new TextBox { Text = text, MinWidth = 0, UndoLimit = 100, VerticalAlignment = VerticalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
         box.Classes.Add("field");
         Tip(box, hint);
         return box;
     }
 
-    public static TextBlock Label(string text, double size = 13) => new() { Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+    public static TextBlock Label(string text, double size = 13) =>
+        Appearance.ScaleFont(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center }, size);
     public static Button Button(string text, Action action, string hint = "")
     {
         var button = new Button { Content = text, MaxWidth = 320, VerticalAlignment = VerticalAlignment.Center };
@@ -186,11 +321,11 @@ internal static class Ui
         var title = new TextBlock
         {
             Text = caption.ToUpperInvariant(),
-            FontSize = 10.5,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 8, 0)
         };
+        Appearance.ScaleFont(title, 10.5);
         Appearance.Use(title, TextBlock.ForegroundProperty, Appearance.SectionText);
         var lead = new StackPanel { Orientation = Orientation.Horizontal };
         if (separator)

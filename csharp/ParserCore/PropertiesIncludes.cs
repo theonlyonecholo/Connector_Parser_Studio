@@ -4,15 +4,17 @@ using System.Text.RegularExpressions;
 namespace ParserCore;
 
 /// <summary>
-/// Expands connector parser <c>_include_ relative/path.properties</c> lines with the referenced file's text,
-/// read beneath the dependency root. Later definitions override earlier ones, so the included text takes
-/// the position of the include line exactly as the connector reads it.
+/// Expands connector parser <c>_include_ relative/path.properties</c> lines (also written
+/// <c>_include_=relative/path.properties</c>) with the referenced file's text, read beneath the dependency root.
+/// Later definitions override earlier ones, so the included text takes the position of the include line exactly
+/// as the connector reads it. Paths are relative to the connector's parser root; when the chosen root is the
+/// parser's own folder, the folders above it are tried as well.
 /// </summary>
 public static class PropertiesIncludes
 {
     private const int MaxDepth = 8;
     private const long MaxFileSize = 4 * 1024 * 1024;
-    private static readonly Regex IncludeLine = new(@"^[ \t]*_include_[ \t]+(?<path>\S[^\r\n]*?)[ \t]*$",
+    private static readonly Regex IncludeLine = new(@"^[ \t]*_include_(?:[ \t]*[=:][ \t]*|[ \t]+)(?<path>[^\s=:][^\r\n]*?)[ \t]*$",
         RegexOptions.Multiline | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
 
     public static bool HasIncludes(string source) => source.Contains("_include_", StringComparison.Ordinal) && FindIncludes(source).Any();
@@ -71,7 +73,7 @@ public static class PropertiesIncludes
                 problems.Add($"_include_ {reference}: includes are nested more than {MaxDepth} levels.");
                 return match.Value;
             }
-            string? path = Resolve(root, reference);
+            string? path = ResolveFromParserRoot(root, reference);
             if (path is null)
             {
                 problems.Add($"_include_ {reference}: the file is outside the dependency root or does not exist.");
@@ -102,6 +104,32 @@ public static class PropertiesIncludes
                 active.Remove(path);
             }
         }
+    }
+
+    private const int MaxRootLevels = 4;
+
+    /// <summary>
+    /// Resolves an include reference beneath <paramref name="root"/> or, failing that, beneath one of the folders
+    /// above it (at most four levels): the connector resolves includes from its parser root, while the root chosen
+    /// here is often the parser's own folder (nt/ for nt/nt_eventlog.common...). References that climb with ".."
+    /// are resolved beneath <paramref name="root"/> only.
+    /// </summary>
+    internal static string? ResolveFromParserRoot(string root, string reference)
+    {
+        string? path = Resolve(root, reference);
+        if (path is not null || reference.Replace('\\', '/').Split('/').Contains(".."))
+            return path;
+        try
+        {
+            var folder = new DirectoryInfo(Path.GetFullPath(root)).Parent;
+            for (int level = 0; folder is not null && level < MaxRootLevels; level++, folder = folder.Parent)
+                if (Resolve(folder.FullName, reference) is string found)
+                    return found;
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException or System.Security.SecurityException)
+        {
+        }
+        return null;
     }
 
     /// <summary>Resolves a root-relative reference, rejecting paths that leave the root.</summary>

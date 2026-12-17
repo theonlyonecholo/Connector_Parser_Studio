@@ -35,9 +35,17 @@ public static partial class CoreSuite
         RegisterCompatibility();
         RegisterCoverage();
         RegisterXmlNodePaths();
+        RegisterXQuery();
+        RegisterFileFingerprint();
+        RegisterEventName();
+        RegisterCef();
+        RegisterSnmp();
         RegisterProcessors();
         RegisterJavaRegex();
         RegisterSchemaProfiles();
+        RegisterShippedLayouts();
+        RegisterGuideOperations();
+        RegisterJsonFormats();
         var built = registry;
         registry = null;
         var duplicate = built.GroupBy(c => c.Name, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);

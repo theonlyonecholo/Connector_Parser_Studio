@@ -11,7 +11,7 @@ namespace ParserDesigner.CrossPlatform;
 /// <summary>Edits ordered submessage definitions while retaining unknown properties in the core model.</summary>
 internal sealed class SubmessagesDialog : Window
 {
-    private sealed record Node(int Message, int? Pattern, string Label, string Detail = "", bool Collapsed = false)
+    private sealed record Node(int Message, int? Pattern, string Label, string Detail = "", bool Collapsed = false, string Badge = "")
     {
         public override string ToString() => Label;
     }
@@ -43,6 +43,8 @@ internal sealed class SubmessagesDialog : Window
     private readonly DispatcherTimer debounce = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private readonly TabControl previewTabs;
     private DebugResult? captureResult;
+    // Pattern attempts of the last test, for the route badges in the sidebar; empty when the draft changed since.
+    private IReadOnlyList<PatternAttempt> lastAttempts = [];
     private IReadOnlyList<RegexGroupRegion> groupRegions = [];
     private IReadOnlyList<RegexElement> elementResults = [];
     private ElementDebugResult? elementPreview;
@@ -190,13 +192,14 @@ internal sealed class SubmessagesDialog : Window
         var navigation = Ui.Rows("Auto,Auto,Auto,Auto,*", Ui.Columns("*,Auto", navigationTitle, toggleAll),
             tools, Ui.Stack(Ui.Label("Message ID"), messageId, fallback), search, nodes);
         // A quieter sidebar: smaller commands and tighter rows than the editing area.
+        foreach (var command in tools.Children.OfType<Button>().Append(toggleAll))
+            Appearance.ScaleFont(command, 12);
         navigation.Styles.Add(new Avalonia.Styling.Style(s => s.OfType<Button>().Class("action"))
         {
             Setters =
             {
                 new Avalonia.Styling.Setter(MinHeightProperty, 26d),
-                new Avalonia.Styling.Setter(Button.PaddingProperty, new Thickness(6, 1)),
-                new Avalonia.Styling.Setter(Button.FontSizeProperty, 12d)
+                new Avalonia.Styling.Setter(Button.PaddingProperty, new Thickness(6, 1))
             }
         });
         navigation.Styles.Add(new Avalonia.Styling.Style(s => s.OfType<ListBoxItem>())
@@ -285,6 +288,11 @@ internal sealed class SubmessagesDialog : Window
         previewStatus.Text = automatic.IsChecked == true ? "Draft changed. Updating routing and highlights…" : "Draft changed. Press F5 to refresh routing and highlights.";
         result.Text = "Draft changed. Test again to refresh the route and field highlights.";
         routeStatus.Text = "Actual route: preview out of date";
+        if (lastAttempts.Count > 0)
+        {
+            lastAttempts = [];
+            ApplyBadges();
+        }
         if (opened && !closed && automatic.IsChecked == true)
             debounce.Start();
     }
@@ -361,11 +369,50 @@ internal sealed class SubmessagesDialog : Window
         string flat = regex.Replace("\r", " ").Replace("\n", " ").Trim();
         return flat.Length == 0 ? "(empty regex)" : flat.Length > 48 ? flat[..48] + "…" : flat;
     }
+    /// <summary>Route badge from the last test: ✓ for the winning definition and pattern, ✗ for those tried without a match.</summary>
+    private string BadgeFor(Node node)
+    {
+        var tried = lastAttempts.Where(a => a.Submessage == node.Message && (node.Pattern is null || a.Pattern == node.Pattern)).ToArray();
+        if (tried.Length == 0)
+            return "";
+        if (tried.Any(a => a.Matched))
+            return node.Pattern is null ? "✓ route" : "✓ won";
+        return node.Pattern is null ? "✗ no match" : "✗ tried";
+    }
+    /// <summary>Redraws the sidebar badges without rebuilding the selection or the editors.</summary>
+    private void ApplyBadges()
+    {
+        if (nodes.ItemsSource is not IEnumerable<Node> current)
+            return;
+        var items = current.Select(n => n with { Badge = BadgeFor(n) }).ToArray();
+        int? message = selected?.Message, pattern = selected?.Pattern;
+        loading = true;
+        try
+        {
+            nodes.ItemsSource = items;
+            selected = items.FirstOrDefault(n => n.Message == message && n.Pattern == pattern) ?? selected;
+            nodes.SelectedItem = selected;
+        }
+        finally { loading = false; }
+    }
+    /// <summary>The sidebar badges as "label badge" lines, for tests.</summary>
+    internal IReadOnlyList<string> SidebarBadges => (nodes.ItemsSource as IEnumerable<Node> ?? []).Where(n => n.Badge.Length > 0)
+        .Select(n => $"submessage[{n.Message}]{(n.Pattern is int p ? $".pattern[{p}]" : "")} {n.Badge}").ToArray();
     private static Control NodeView(Node? node)
     {
         if (node is null)
             return new TextBlock();
-        var detail = new TextBlock { Text = node.Detail, FontSize = 11.5, TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis };
+        Control WithBadge(Control content)
+        {
+            if (node.Badge.Length == 0)
+                return content;
+            bool won = node.Badge.StartsWith('✓');
+            var badge = Appearance.ScaleFont(new TextBlock { Text = node.Badge, FontWeight = Avalonia.Media.FontWeight.SemiBold, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Top }, 11);
+            Appearance.Use(badge, TextBlock.ForegroundProperty, won ? Appearance.OkText : Appearance.MutedText);
+            ToolTip.SetTip(badge, won ? "This definition and pattern won the last test." : "Tried in the last test without a match.");
+            return Ui.Columns("*,Auto", content, badge);
+        }
+        var detail = Appearance.ScaleFont(new TextBlock { Text = node.Detail, TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis }, 11.5);
         Appearance.Use(detail, TextBlock.ForegroundProperty, Appearance.MutedText);
         if (node.Pattern is null)
         {
@@ -375,12 +422,12 @@ internal sealed class SubmessagesDialog : Window
                 FontWeight = Avalonia.Media.FontWeight.SemiBold,
                 TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis
             };
-            return new StackPanel { Children = { title, detail } };
+            return WithBadge(new StackPanel { Children = { title, detail } });
         }
-        detail.FontFamily = Ui.Mono;
-        detail.FontSize = 11;
-        var name = new TextBlock { Text = node.Label, FontSize = 12.5 };
-        return new StackPanel { Margin = new Thickness(16, 0, 0, 0), Children = { name, detail } };
+        detail.Bind(Avalonia.Controls.Documents.TextElement.FontFamilyProperty, detail.GetResourceObservable(Appearance.EditorFontFamilyKey));
+        Appearance.ScaleFont(detail, 11);
+        var name = Appearance.ScaleFont(new TextBlock { Text = node.Label }, 12.5);
+        return WithBadge(new StackPanel { Margin = new Thickness(16, 0, 0, 0), Children = { name, detail } });
     }
     private Button? toggleAllButton;
     // True when every definition other than the selected one hides its patterns; the button then offers Expand all.
@@ -438,8 +485,8 @@ internal sealed class SubmessagesDialog : Window
                     foreach (int p in visiblePatterns)
                         items.Add(new(i, p, $"pattern[{p}]", Snippet(definition.Patterns[p].GetValueOrDefault("regex", ""))));
             }
-            nodes.ItemsSource = items;
-            selected = items.FirstOrDefault(n => n.Message == message && n.Pattern == pattern) ?? items.FirstOrDefault();
+            nodes.ItemsSource = items.Select(n => n with { Badge = BadgeFor(n) }).ToArray();
+            selected = ((IEnumerable<Node>)nodes.ItemsSource).FirstOrDefault(n => n.Message == message && n.Pattern == pattern) ?? ((IEnumerable<Node>)nodes.ItemsSource).FirstOrDefault();
             nodes.SelectedItem = selected;
             if (toggleAllButton is not null)
                 toggleAllButton.Content = OthersCollapsed ? "Expand all" : "Collapse all";
@@ -580,6 +627,8 @@ internal sealed class SubmessagesDialog : Window
                 }
             };
         routeStatus.Text = "Actual route: " + debug.Route.Route + " · " + debug.Route.State;
+        lastAttempts = debug.Route.Attempts;
+        ApplyBadges();
         captureResult = debug.Captures;
         groupRegions = RegexGroupMap.Build(patternText);
         elementResults = debug.Elements?.Elements ?? [];

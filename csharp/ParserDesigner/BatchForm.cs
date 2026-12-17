@@ -103,9 +103,11 @@ internal sealed class BatchForm : Form
             if (e.ColumnIndex != 1 || e.RowIndex < 0 || e.RowIndex >= visible.Count)
                 return;
             var result = results[visible[e.RowIndex]];
-            e.CellStyle!.ForeColor = result is null ? Color.SlateGray : result.Success ? Color.SeaGreen : Color.Firebrick;
+            e.CellStyle!.ForeColor = result is null ? Theme.MutedInk : result.Success ? Theme.OkInk : Theme.ErrorInk;
         };
         list.SelectionChanged += (_, _) => { if (!refreshing) { selectionTimer.Stop(); selectionTimer.Start(); } };
+        // Copy value gives the whole log line; the Log column shows at most 200 characters.
+        ListCopy.Attach(list, row => row.Index < visible.Count ? logs[visible[row.Index]].Text : null);
         selectionTimer.Tick += (_, _) => { selectionTimer.Stop(); _ = SelectLogAsync(); };
         split.Panel1.Controls.Add(list);
         var detail = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1, Padding = new Padding(8, 0, 0, 0) };
@@ -121,6 +123,7 @@ internal sealed class BatchForm : Form
         foreach (DataGridViewColumn column in captures.Columns)
             column.SortMode = DataGridViewColumnSortMode.NotSortable;
         captures.SelectionChanged += (_, _) => { if (!populatingCaptures) PaintSelection(); };
+        ListCopy.Attach(captures);
         detail.Controls.Add(captures, 0, 2);
         detail.Controls.Add(description, 0, 3);
         split.Panel2.Controls.Add(detail);
@@ -319,7 +322,10 @@ internal sealed class BatchForm : Form
                     int n = captures.Rows.Add(c.Stage, c.Name, c.Index, c.Length, c.Value);
                     captures.Rows[n].Tag = c;
                     if (c.Stage == "Token" || (c.Stage == "Submessage" && c.Name != "Entire match"))
+                    {
                         captures.Rows[n].Cells[1].Style.BackColor = CaptureColor(c);
+                        captures.Rows[n].Cells[1].Style.ForeColor = Theme.HighlightInk;
+                    }
                 }
                 captures.ClearSelection();
             }
@@ -380,7 +386,8 @@ internal sealed class BatchForm : Form
         try
         {
             message.SelectAll();
-            message.SelectionBackColor = Color.White;
+            message.SelectionBackColor = message.BackColor;
+            message.SelectionColor = message.ForeColor;
             if (selectedResult is not null)
             {
                 foreach (var c in selectedResult.Captures.Where(c => c.Name == "Entire match"))
@@ -424,6 +431,7 @@ internal sealed class BatchForm : Form
             return;
         message.Select(capture.Index, capture.Length);
         message.SelectionBackColor = color;
+        message.SelectionColor = Theme.HighlightInk;
     }
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint

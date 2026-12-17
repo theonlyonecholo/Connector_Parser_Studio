@@ -32,6 +32,50 @@ public static partial class CoreSuite
             quiet.Add(new EventPreview("JSON", "MainMismatch", "/", false, new Dictionary<string, string?>(), [], [], []));
             Check(quiet.ParsedEvents == 0 && quiet.Hints().Count == 0, "Unparsed events produce no hints");
         });
+        Test("Token length: String values over the 4,000-character destination limit are flagged", () =>
+        {
+            string limit = new('x', TokenLengthLimit.StringLimit), over = limit + "y";
+            Check(TokenLengthLimit.StringLimit == 4000, "ESM/Logger String limit is 4,000 characters");
+            Check(!TokenLengthLimit.Exceeds("String", limit) && TokenLengthLimit.Exceeds("String", over) && TokenLengthLimit.Exceeds(" string ", over),
+                "exactly 4,000 passes; 4,001 is flagged; the type name ignores case and spaces");
+            Check(TokenLengthLimit.Exceeds("", over) && TokenLengthLimit.Exceeds(null, over), "a token without a type is checked as String");
+            Check(!TokenLengthLimit.Exceeds("Integer", over) && !TokenLengthLimit.Exceeds("TimeStamp", over) && !TokenLengthLimit.Exceeds("String", null),
+                "non-String types and missing values are not flagged");
+            Check(TokenLengthLimit.Label("String", "abc") == "3 chars" && TokenLengthLimit.Label("String", over) == "⚠ 4,001 chars > 4,000 limit",
+                "row label: " + TokenLengthLimit.Label("String", over));
+            Check(TokenLengthLimit.Label("String", "😀") == "2 chars", "lengths count UTF-16 units like Java String.length()");
+            Check(TokenLengthLimit.Length(over) == "4,001 chars" && TokenLengthLimit.Length(null) == "", "plain length label never flags");
+            var previous = System.Globalization.CultureInfo.CurrentCulture;
+            try
+            {
+                System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
+                Check(TokenLengthLimit.Label("String", over) == "⚠ 4,001 chars > 4,000 limit", "labels do not depend on the regional number format");
+            }
+            finally { System.Globalization.CultureInfo.CurrentCulture = previous; }
+
+            const string parser = "trigger.node.location=/\ntoken.count=3\n" +
+                "token[0].name=role\ntoken[0].type=String\ntoken[0].location=identity/authorization/evidence/role\n" +
+                "token[1].name=code\ntoken[1].type=Integer\ntoken[1].location=code\n" +
+                "token[2].name=note\ntoken[2].type=String\ntoken[2].location=note\n" +
+                "event.name=role\nevent.message=note\n";
+            var session = new EventPipelineSession(parser, fileName: "length.jsonparser.properties");
+            Check(session.TokenTypes.SequenceEqual([("role", "String"), ("code", "Integer"), ("note", "String")]), "session exposes token types");
+            string longEvent = "{\"identity\":{\"authorization\":{\"evidence\":{\"role\":\"" + over + "\"}}},\"code\":1,\"note\":\"" + limit + "\"}";
+            var preview = session.Evaluate(longEvent);
+            Check(preview.Diagnostics.Any(d => d == "role: 4,001 characters exceeds the 4,000-character String limit of ArcSight ESM and ArcSight Logger destinations."),
+                "event preview warns about the long role: " + string.Join(" | ", preview.Diagnostics));
+            Check(!preview.Diagnostics.Any(d => d.StartsWith("note:", StringComparison.Ordinal)), "a value of exactly 4,000 characters is not flagged");
+
+            var coverage = new ParserCoverage(session.TokenTypes);
+            var flagged = coverage.Add(session.EvaluateWithSummary(longEvent).Preview);
+            coverage.Add(session.EvaluateWithSummary("{\"identity\":{\"authorization\":{\"evidence\":{\"role\":\"Reader\"}}},\"code\":2,\"note\":\"ok\"}").Preview);
+            coverage.Add(session.EvaluateWithSummary("{\"identity\":{\"authorization\":{\"evidence\":{\"role\":\"" + over + over + "\"}}},\"code\":3}").Preview);
+            Check(flagged.SequenceEqual([("role", 4001)]), "Add returns the oversized tokens of that event");
+            Check(coverage.OversizedEvents == 2 && coverage.OversizedTokens.SequenceEqual([("role", 2, 8002)]),
+                "coverage counts events and the longest value: " + string.Join(",", coverage.OversizedTokens));
+            Check(coverage.Hints().Any(h => h.StartsWith("2 events have String token values over 4,000 characters", StringComparison.Ordinal) &&
+                h.Contains("role (2 events, longest 8,002)", StringComparison.Ordinal)), string.Join(" | ", coverage.Hints()));
+        });
         Test("Batch splitting: blank NDJSON lines and empty arrays are not events", () =>
         {
             var lines = JsonParserEvaluator.SplitBatchEntries("{\"a\":1}\n\n{\"a\":2}\r\n   \r\n{\"a\":3}\n\n");

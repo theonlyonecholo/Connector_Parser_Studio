@@ -41,20 +41,64 @@ global conditional maps, selected submessage assignments, selected-pattern
 conditional maps, then numbered extra processors. This order is an inspectable
 local model, not a certification of every connector version's execution order.
 
+Main token conversion also checks each String token (or token without a type)
+against the 4,000-character String limit of the ArcSight ESM and ArcSight Logger
+destinations. A longer value adds a diagnostic such as
+`role: 4,512 characters exceeds the 4,000-character String limit …`; it does not
+make the preview incomplete and the value is not truncated.
+
 Conditional maps support token/field selectors, ordered value branches and a
 default branch without `.values`. Submessage mappings support `$n`, reordered
 expressions, declared types/formats and extra assignments.
 
 Supported expressions:
 
-- `__stringConstant`, `__integerConstant`, `__longConstant`
+- `__stringConstant`, `__integerConstant`, `__longConstant`, `__getVendor` (the vendor name as given)
 - `__concatenate`, `__ifThenElse`, `__oneOf`, `__oneOfInteger`, `__oneOfLong`, `__oneOfAddress`
 - `__safeToInteger`, `__safeToLong`, `__safeToDouble`, `__safeToDate`
 - `__toLowerCase`, `__toUpperCase`, `__stringTrim`, `__stringReplace`, `__replaceAll`
 - `__regexToken`, `__regexTokenNoWarning`, `__regexTokenAsAddress`, `__regexTokenAsInteger`
 - `__getProtocolName`, `__simpleMap`, `__extractNTUser`, `__extractNTDomain`
 - `__stringToIPv6Address`, `__hexStringToAddress`, `__numberToAddress`, `__getLongMACAddressByHexString`
-- `__parseMultipleTimeStamp`, `__useCurrentYear`, `__createOptionalTimeStampFromString`, `__createTimeStampFromString`, `__createSafeLocalTimeStamp`, `__createLocalTimeStampFromSecondsSinceEpoch`, `__longToTimeStamp`
+- `__parseMultipleTimeStamp`, `__useCurrentYear`, `__createOptionalTimeStampFromString` (format optional, default `yyyy-MM-dd HH:mm:ss`), `__createTimeStampFromString`, `__createSafeLocalTimeStamp`, `__createLocalTimeStampFromSecondsSinceEpoch`, `__longToTimeStamp`
+
+From the developer guide's operation table (2.8.8):
+
+- Strings and conditions: `__concatenateDeleting`, `__contains`, `__containsFromList`, `__length`, `__replaceFirst`, `__split`, `__splitAsAddress`, `__splitAsInteger`, `__splitAsLong`, `__regexTokenAsLong`, `__regexTokenFindAndJoin`, `__ifTrueThenElse`, `__ifAorBThenElse`, `__ifGreaterOrEqual`, `__ifPositive`, `__ifThenElseAddress`, `__oneOfHostName`, `__oneOfMac`, `__oneOfNetBIOSName`, `__oneOfDateTime`, `__firstOfPositiveInteger`, `__extractProtocol`, `__convertMSDNSURL`, `__getProtocolNameFromString`, `__BASE64Decode`, `__hexStringToString`
+- Lookups and enumerations: `__foundScanHostName`, `__getTrendMicroHostName`, `__getTrendMicroUser` (also spelled `__getTrendMircoUser`, as shipped parsers do), `__getXForceStringFor`, `__getCVEStringFor`, `__getVulnerabilityCategory`, `__getOriginator`, `__getOriginatorFromSourcePort`, `__getTypeEnumeration`
+- Numbers: `__hexStringToLong`, `__longToString`, `__longToInteger`, `__integerToLong`, `__safeToRoundedLong`, `__parseSignedLong`, `__divide`, `__sum`, `__subtract`, `__product`, `__toHex`, `__hourMinuteSecondsToSeconds`, `__getNotZeroPort`
+- Addresses: `__longToDot4QuadAddress`, `__doubleToAddress`, `__noDot4QuadStringsToAddress`, `__noDotStringFormatToAddress`, `__hexStringToIPV6Address`, `__byteArrayToIPv6`, `__byteArrayToIPAddress`, `__byteArrayToIPv6String`, `__getIpV6AddressFromHighLow`, `__getIPv4AddressEmbeddedInIPv6Address`, `__reverseDottedDecimalAddressByteOrder`, `__getLongMACAddressByString`
+- Time: `__createTimeStamp`, `__createTimeStampForOpsecStartTime`, `__createTimeStampByStartTimeElapsed`, `__createTimeStampByHexEncodedTime`, `__createLocalTimeStampFromNTP`, `__createLocalTimeStampFromNanoSeconds`, `__createLocalTimeStampFromGMTSecondsMillis`, `__createLocalTimeStampFromSecondsMicrosZone`, `__toLongTimeStamp`, `__setYearToCurrentYear`, `__parseMutableTimeStamp`, `__parseMutableTimeStampSilently`
+
+Conventions in the preview: Booleans are `true`/`false`, enumerations their integer
+constants (unknown is `-2147483648`), TimeStamps epoch milliseconds and "local time" the
+parser's `event.deviceTimeZone` (UTC when unset). Binary database columns (byte arrays) are
+written in sample rows as hexadecimal (`0x20010db8…`), or as the address text.
+`__ifGreaterOrEqual` returns the third argument when the first is greater than or equal
+to the second (the guide's text says "larger"; shipped parsers rely on equal values
+matching). `__regexTokenFindAndJoin` returns null when the expression is never found, and
+joins groups that did not take part as empty text. `__split` splits at the delimiter as
+plain text and counts parts from 1. `__setYearToCurrentYear` and the year-less formats of
+`__parseMutableTimeStamp` use the current year; the connector's adjustment around New Year
+(`syslog.future.limit`) is not modelled.
+
+Approximated, because the connector decides with lists of its own. Each guess leaves a
+note in Diagnostics; the note does not make the event incomplete:
+
+- `__getDeviceDirection` knows only the direction words the guide names: `in` and
+  `incoming` give 0 (inbound), `outbound` and `=>` give 1 (outbound), without a note. Any
+  other word gives the unknown constant (`-2147483648`) with a note, because the
+  connector's lists are longer.
+- `__getNormalizedOS` returns the documented fallback form `/Operating System/<name>`
+  (slashes in the name become dashes), with a note: the connector first looks the name up
+  in its OS mappings table and may return another category.
+- `__getTimeZone` returns a zone name it recognises unchanged, and null for one it does
+  not (with a note). An RFC 822 offset such as `-0800` becomes `GMT-08:00` with a note: the
+  connector takes the name from the `timezones` list in its `agent.properties`.
+
+Not implemented, because the guide leaves the result open: `__getManhuntPriority`,
+`__getSymantecNSPriority`, `__signedNumberToAddress`, `__regexTokenMultiLine`, and
+operations the guide does not describe (such as `__toLocalTimeStamp`).
 
 Expressions can reference tokens, current fields and submessage captures.
 Nested calls and quoted arguments are supported. Numeric fallback selects the
@@ -80,6 +124,13 @@ dd/MMM/yyyy:HH:mm:ss
 MMM dd HH:mm:ss
 MMM  d HH:mm:ss
 MMM dd HH:mm:ss yyyy
+MMM dd HH:mm:ss.SSS
+MMM dd HH:mm:ss zzz
+MMM dd HH:mm:ss.SSS zzz
+MMM dd yyyy HH:mm:ss
+MMM dd yyyy HH:mm:ss.SSS
+MMM dd yyyy HH:mm:ss zzz
+MMM dd yyyy HH:mm:ss.SSS zzz
 EEE MMM dd HH:mm:ss yyyy
 yyyyMMdd'T'HHmmssSSS
 yyyyMMddHHmmssSSSZ
@@ -100,6 +151,12 @@ yyyy-MM-dd'T'HH:mm:ss.SSSSSSSXXX
 yyyy-MM-dd'T'HH:mm:ssZ
 yyyy-MM-dd'T'HH:mm:ss.SSSZ
 ```
+
+The `MMM dd …` formats added in 2.8.8 are the date formats of the CEF standard
+(Appendix A); they accept a two-digit, space-padded or single-digit day. A trailing
+`zzz` (or `z`) is a time zone name or offset such as `UTC`, `PST`, `GMT+01:00` or
+`+0100`, and it takes the place of `event.deviceTimeZone`; without a year the
+current year is used.
 
 Timestamps become epoch milliseconds; timestamps without offsets use the
 configured `event.deviceTimeZone` when recognized (IANA/Windows IDs or fixed
@@ -176,8 +233,22 @@ lowercased and reduced to letters and digits, and
 `nt/nt_eventlog.<source>.sdkrfilereader.properties` beneath the dependency root
 parses `eventnamefield`. When no file exists for the source,
 `nt/nt_eventlog.common.sdkrfilereader.properties` is used. Parser files may use
-`_include_` lines; includes resolve beneath the dependency root, at most 8 levels
-deep, without cycles and within 4 MB in total.
+`_include_ path` or `_include_=path` lines; includes resolve beneath the dependency root,
+at most 8 levels deep, without cycles and within 4 MB in total. Shipped parsers name
+includes, maps and extra processor files from the connector's parser root, so when the
+dependency root is the parser's own folder the folders above it are tried as well (at
+most four; paths with `..` stay inside the dependency root). Duplicate keys are reported
+from the file as written: a parser that overrides an included value is not flagged.
+
+JSON parsers whose token has the format `__subParse(mapFile)` run a sub-parser after
+their own mappings: the map file's `key,name` line for the token's value names
+`name.jsonparser.properties` (beside the map file, or beneath the dependency root), which
+parses the same event node; its fields are merged over the parent's, its trace appears
+under the `__subParse(mapFile)` stage, and its diagnostics are prefixed with it. A value
+the map lacks keeps the parent event with a note; a missing or unloadable sub-parser makes
+the event incomplete. `__collection(...)` tokens are named from each event's array, so a
+mapping that names one the event lacks reads as null with a note. See
+[PARSER_FORMATS.md](PARSER_FORMATS.md#json-token-formats).
 
 ## Schema profiles
 
@@ -186,8 +257,15 @@ type (integer, long, IP or MAC address, epoch-millisecond timestamp), maximum
 length, numeric range and allowed values. Errors and warnings appear in the
 Schema check column of the field table and in the status line. Fields missing
 from the profile are warnings, and so are fields the event format reference reserves for
-event consumers (see [Event field catalog](EVENT_FIELD_CATALOG.md)).
+event consumers (see [Event field catalog](EVENT_FIELD_CATALOG.md)). The warning for a
+missing field names the documented field when the name is an older one, or the nearest
+field when it looks misspelled.
 `additionaldata.*` entries are not checked.
+
+Selecting a field shows its before/after history under the table: every stage
+that wrote it, in pipeline order, with the value before and after. **Set by**
+adds the number of changes when more than one stage changed the value
+(`EventFieldRow.History`, `EventFieldTable.DescribeHistory`).
 
 The built-in **connector parser 24.3 (documented)** profile comes from the event
 field catalog. **Profiles…** copies it into editable per-user profiles (JSON,

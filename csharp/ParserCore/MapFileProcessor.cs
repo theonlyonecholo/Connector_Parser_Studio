@@ -25,6 +25,9 @@ public static class MapFileProcessor
                 {
                     // No filename: the Windows event source selects nt/nt_eventlog.<source>.sdkrfilereader.properties.
                     path = Path.Combine(Path.GetFullPath(root), "nt");
+                    if (!Directory.Exists(path) &&
+                        PropertiesIncludes.ResolveFromParserRoot(root, "nt/nt_eventlog.common.sdkrfilereader.properties") is string common)
+                        path = Path.GetDirectoryName(common)!;
                     if (!Directory.Exists(path))
                         status = "nt/ directory with nt_eventlog.*.sdkrfilereader.properties not found under the dependency root.";
                     file = "nt/nt_eventlog.<source>.sdkrfilereader.properties";
@@ -42,17 +45,17 @@ public static class MapFileProcessor
                         status = "Reference is outside the selected dependency root.";
                     else
                     {
+                        string[] suffixes = type switch
+                        {
+                            "json" => [".jsonparser.properties", ".sdkjsonfilereader.properties", ".properties"],
+                            "regex" => [".sdkrfilereader.properties", ".subagent.sdkrfilereader.properties", ".properties"],
+                            "delimited" => [".sdkfilereader.properties", ".properties"],
+                            "keyvalue" or "standardkeyvalue" => [".sdkkeyvaluefilereader.properties", ".keyvalueparser.properties", ".properties"],
+                            "xml" => [".xmlparser.properties", ".sdkxmlfilereader.properties", ".properties"],
+                            _ => []
+                        };
                         if (!File.Exists(path))
                         {
-                            string[] suffixes = type switch
-                            {
-                                "json" => [".jsonparser.properties", ".sdkjsonfilereader.properties", ".properties"],
-                                "regex" => [".sdkrfilereader.properties", ".subagent.sdkrfilereader.properties", ".properties"],
-                                "delimited" => [".sdkfilereader.properties", ".properties"],
-                                "keyvalue" or "standardkeyvalue" => [".sdkkeyvaluefilereader.properties", ".keyvalueparser.properties", ".properties"],
-                                "xml" => [".xmlparser.properties", ".sdkxmlfilereader.properties", ".properties"],
-                                _ => []
-                            };
                             foreach (string suffix in suffixes)
                             {
                                 string candidate = Path.GetFullPath(path + suffix);
@@ -62,6 +65,14 @@ public static class MapFileProcessor
                                     break;
                                 }
                             }
+                        }
+                        if (!File.Exists(path))
+                        {
+                            // Shipped parsers name dependencies from the connector's parser root
+                            // (intrushield_db/transportProtocol.map.csv); the root here is often the parser's own folder.
+                            string[] names = [file, .. suffixes.Select(s => file + s)];
+                            if (names.Select(n => PropertiesIncludes.ResolveFromParserRoot(root, n)).FirstOrDefault(p => p is not null) is string found)
+                                path = found;
                         }
                         if (!File.Exists(path))
                             status = "File not found.";

@@ -29,6 +29,14 @@ processors. Version 2.8.6 adds `XmlNodePath.cs` (dotted XML node paths),
 `PropertiesIncludes.cs` (`_include_` and the NT subparser), `JavaRegexCheck.cs`,
 `SchemaProfiles.cs` and `EventFieldTable.cs` to `ParserCore`, and `Appearance.cs`,
 `JavaRegexDialog.cs` and `SchemaProfilesDialog.cs` to the cross-platform frontend.
+Version 2.8.8 adds `TokenLengthLimit.cs` to `ParserCore` (the 4,000-character String
+limit of ESM and Logger destinations), used by the event pipeline, batch coverage and
+the cross-platform token lists, and `RecentFiles.cs` (per-user recent parser and message
+files, shared by both editions) and `EventExpressions.Operations.cs` (connector operations
+from the developer guide's operation table) to `ParserCore`; `PaneLayout.cs` and `FontsDialog.cs`
+(interface and editor fonts) to the cross-platform frontend; and `Appearance.cs`,
+`AppearanceDialog.cs` and `EditorTools.cs` (theme, fonts, Find/Replace and zoom) to the
+WinForms frontend.
 See [the cross-platform code map](CROSS_PLATFORM.md#code-map),
 [core modules](CORE_REFERENCE.md) and [parser formats](PARSER_FORMATS.md) for those modules. The WinForms-specific
 sections below still describe the original frontend.
@@ -113,6 +121,16 @@ removed by trimming. Broad captures are painted before narrow nested captures.
 `RegexGroupMap` identifies source group regions, while actual captures come from
 the .NET engine. Unsupported conditional/balancing syntax disables source mapping
 rather than guessing group positions.
+
+In the cross-platform main window, token navigation runs both ways. Selecting a
+capture/token row selects its value in Message. A Message caret move selects the
+row whose value contains the caret (the shortest span wins, end offset inclusive)
+without moving the caret; on a tie the current row is kept. Only user caret moves
+count: code that moves the caret (row selection, element stepping, event
+navigation) goes through `MoveMessageCaret`, which the handler ignores. The handler
+runs after pending text-change invalidation so stale offsets are never used. The
+caret status is shown with `ShowStatus` and does not replace the remembered analysis
+status (`SetStatus`), which returns when the caret leaves every value.
 
 RichTextBox formatting must preserve caret and scroll position and must not become
 an undo step. `EditHistory` stores text differences, not 100 full documents. Native

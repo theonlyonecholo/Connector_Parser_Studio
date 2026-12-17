@@ -4,8 +4,11 @@ These features belong to the Avalonia cross-platform edition.
 
 Regular-expression editors color group delimiters, classes, escapes, quantifiers
 and operators in both themes. Properties editors color regex values and Java
-properties comments. Use **Check configuration** for messages with suggested
-fixes. Use **Check duplicates** in the submessage workbench to find exact
+properties comments and show line numbers. Use **Check configuration** for messages
+with suggested fixes; double-click a **Diagnostics** line that cites a configuration
+line (`Line 12 · …`, a duplicate key's `lines 4, 9`, or a configuration load error)
+to select it in `Configuration .properties`. Lines that cite Message input (JSON,
+delimited or key-value errors) do not jump. Use **Check duplicates** in the submessage workbench to find exact
 regex repetitions within a definition.
 
 ## Event mapping snippets
@@ -16,7 +19,7 @@ Changing the mapping expression refreshes the snippet. String constants are disp
 
 ## Regex element navigation
 
-Press F5, open **Regex elements**, then use **Next element / Previous element**, select a list row or click inside the regex while that tab is selected. The application selects the corresponding regex source and highlights matching spans in Message. Elements include individual literals, escapes, character classes, quantified atoms, groups and assertions.
+Press F5, open **Regex elements**, then use **Next element / Previous element**, select a list row or click inside the regex while that tab is selected. The application selects the corresponding regex source and highlights matching spans in Message. Elements include individual literals, escapes, character classes, quantified atoms, groups and assertions. While this tab is shown, clicking in Message leaves the element highlight and status in place; on the other tabs a click inside a highlighted value selects its token row.
 
 Repeated atoms may highlight multiple spans. Assertions and empty matches have zero-length positions and therefore no colored characters. Skipped alternatives have no capture. Source-order navigation describes the final first match or a partial prefix preview; it is not execution-order stepping or internal backtracking.
 

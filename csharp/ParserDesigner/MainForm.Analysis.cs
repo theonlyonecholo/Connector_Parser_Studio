@@ -53,20 +53,28 @@ internal sealed partial class MainForm
             options |= RegexOptions.Multiline;
         if (singleline.Checked)
             options |= RegexOptions.Singleline;
-        status.Text = "Evaluating regex…";
+        RefreshFamily(config);
+        string currentFamily = family;
+        string? fileName = path;
+        status.Text = currentFamily == "Regex" ? "Evaluating regex…" : $"Evaluating the {currentFamily} parser…";
         try
         {
             await worker.WaitAsync(token);
             DebugResult analysis;
             try
             {
-                analysis = await Task.Run(() => RegexDebugger.Analyze(expression, text, options, whole, trimInput, milliseconds, token), token);
+                analysis = await Task.Run(() => currentFamily == "Regex"
+                    ? RegexDebugger.Analyze(expression, text, options, whole, trimInput, milliseconds, token)
+                    : IsStructured(currentFamily)
+                        ? StructuredDebug.Analyze(config, currentFamily, expression, text, fileName, token)
+                        : new DebugResult([], [], $"Parser family: {currentFamily}. Nothing to evaluate; see Diagnostics.", 0,
+                            ParserInspection.Inspect(config, fileName).Diagnostics.FirstOrDefault() ?? "Unsupported parser family."), token);
             }
             finally { worker.Release(); }
             if (IsDisposed || run != revision || token.IsCancellationRequested)
                 return;
             result = analysis;
-            groupRegions = analysis.Error is null ? RegexGroupMap.Build(expression, options) : [];
+            groupRegions = analysis.Error is null && currentFamily == "Regex" ? RegexGroupMap.Build(expression, options) : [];
             analyzedText = text;
             PropertiesDocument? doc = null;
             string configError = "";
@@ -81,18 +89,25 @@ internal sealed partial class MainForm
             foreach (DebugRow row in analysis.Rows)
             {
                 string name = row.Name;
-                if (row.Group > 0 && doc is not null && doc.Get($"token[{row.Group - 1}].name") is string tokenName && tokenName.Length > 0)
+                if (currentFamily == "Regex" && row.Group > 0 && doc is not null && doc.Get($"token[{row.Group - 1}].name") is string tokenName && tokenName.Length > 0)
                     name += " / " + tokenName;
                 int i = grid.Rows.Add(row.Match, row.Group, name, row.Capture, row.Success ? "yes" : "no", row.Index, row.Length,
                     row.Value.Length > 500 ? row.Value[..500] + "…" : row.Value);
                 grid.Rows[i].Tag = row;
                 if (row.Group > 0)
                     grid.Rows[i].Cells[2].Style.BackColor = TokenColors.For(row.Group - 1);
+                grid.Rows[i].Cells[2].Style.ForeColor = Theme.HighlightInk;
             }
             grid.ClearSelection();
             populating = false;
             status.Text = analysis.Status + $" {analysis.Milliseconds:F1} ms";
             var detail = new StringBuilder();
+            if (currentFamily != "Regex")
+            {
+                report.Text = StructuredReport(analysis, currentFamily, expression, config, fileName, doc, configError);
+                PaintHighlights(null);
+                return;
+            }
             detail.AppendLine("Engine: .NET. Positions are zero-based UTF-16 indices. Debug navigates results and repeated captures, not internal backtracking.");
             detail.AppendLine("connector uses Java regex; named groups and other constructs may have different semantics or numbering.");
             detail.AppendLine("The i/m/s, Entire message and Trim switches affect the preview only; they are not saved to the parser.");
@@ -134,5 +149,32 @@ internal sealed partial class MainForm
             if (!IsDisposed && run == revision)
                 status.Text = "Evaluation error: " + ex.Message;
         }
+    }
+
+    /// <summary>Diagnostics for a structured family: how the preview reads the parser, errors, and configuration notes.</summary>
+    private string StructuredReport(DebugResult analysis, string currentFamily, string expression, string config, string? fileName, PropertiesDocument? doc, string configError)
+    {
+        var detail = new StringBuilder();
+        if (IsStructured(currentFamily))
+            detail.AppendLine($"Engine: connector {currentFamily} parser preview. Each event is a match and each token a group; positions are zero-based UTF-16 indices in Message.");
+        if (currentFamily == "Database")
+            detail.AppendLine("Offline simulation: sample rows from Message (JSON, CSV with header, or key=value) are evaluated without a JDBC connection.");
+        if (currentFamily == "SNMP")
+            detail.AppendLine("Traps from Message: the connector's trap dump (VarBind #n, OID, StringValue) or one OID = value line per varbind; an empty line or 'Received SNMP' starts the next trap.");
+        if (analysis.Error is not null)
+            detail.AppendLine(currentFamily + " error: " + analysis.Error);
+        if (configError.Length > 0)
+            detail.AppendLine(configError);
+        foreach (string diagnostic in ParserInspection.Inspect(config, fileName).Diagnostics)
+            detail.AppendLine(diagnostic);
+        if (doc is not null)
+        {
+            if (IsStructured(currentFamily) && !WorkingSetting.InSync(doc, currentFamily, expression))
+                detail.AppendLine($"The {WorkingFieldName} field differs from the configuration ({WorkingSetting.PropertyName(doc, currentFamily)}). Saving will offer to write it.");
+            string processorCount = doc.Get("extraprocessor.count");
+            detail.AppendLine("Extra processors: " + (processorCount.Length > 0 ? processorCount : "0") + " — linked files are not executed locally.");
+        }
+        detail.AppendLine("Tokens from regex, Submessages and Test log file work with regex parsers in this edition; Event mapping and Severity / processors edit any parser.");
+        return detail.ToString();
     }
 }
